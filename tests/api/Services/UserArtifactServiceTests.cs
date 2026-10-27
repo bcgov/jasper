@@ -137,8 +137,7 @@ public class UserArtifactServiceTests
     [Fact]
     public async Task ValidateAsync_Edit_ValidCourtFile_ReturnsSuccess()
     {
-        var dto = CreateNoteDto();
-        SetupCourtFileValidation(OperationResult.Success());
+        var result = await _service.ValidateAsync(new AnnotationDto { DocumentId = "d", DocumentHash = "h" });
 
         var result = await _service.ValidateAsync(dto, isEdit: true);
 

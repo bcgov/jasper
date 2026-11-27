@@ -94,7 +94,7 @@ namespace Scv.Api.Services
                 var liveGuid = user?.GUID;
                 var hasGuid = !string.IsNullOrWhiteSpace(liveGuid);
                 if ((liveUserId.HasValue && liveUserId.Value != userId) ||
-                    (hasGuid && !string.Equals(liveGuid, expectedGuid, StringComparison.Ordinal)))
+                    (hasGuid && !string.Equals(liveGuid, expectedGuid, StringComparison.OrdinalIgnoreCase)))
                 {
                     throw new PcssFallbackIdentityMismatchException();
                 }
@@ -107,18 +107,13 @@ namespace Scv.Api.Services
             }
 
             var userRoles = user?.Roles;
-
-            var userRoleNames = userRoles?
-                .Where(IsRoleActive)
-                .Select(ur => ur.Name)
-                .Distinct();
-
-            if (userRoleNames == null || !userRoleNames.Any())
+            if (userRoles == null || userRoles.Any(role => string.IsNullOrWhiteSpace(role?.Name)))
             {
-                _logger.LogWarning("No roles found for user with ID {UserId}.", userId);
-                return OperationResult<IEnumerable<string>>.Failure("User not found or has no roles.");
+                _logger.LogWarning("PCSS did not return role data for user with ID {UserId}.", userId);
+                return OperationResult<IEnumerable<string>>.Failure("PCSS did not return user role data.");
             }
 
+            var userRoleNames = userRoles.Where(IsRoleActive).Select(ur => ur.Name).Distinct().ToList();
             _logger.LogInformation("Roles successfully fetched for user with ID {UserId}.", userId);
             _logger.LogDebug("Fetched Roles {UserId}. {Roles}", userId, userRoles);
             return OperationResult<IEnumerable<string>>.Success(userRoleNames);
@@ -200,7 +195,12 @@ namespace Scv.Api.Services
                     ? await RefreshUsers(cancellationToken)
                     : await GetFreshUsers(cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
-                var match = users?.FirstOrDefault(user => user.GUID == userGuid);
+                if (forceRefresh && users == null)
+                {
+                    throw new InvalidOperationException("PCSS did not return a user list.");
+                }
+
+                var match = FindUserByGuid(users, userGuid);
                 return match == null ? null : new PcssUserMatch(match);
             }
             catch (Exception ex) when (ex is UserListTimeoutException or
@@ -222,10 +222,18 @@ namespace Scv.Api.Services
                     throw;
                 }
 
-                var match = snapshot.Users.FirstOrDefault(user => user.GUID == userGuid);
+                var match = FindUserByGuid(snapshot.Users, userGuid);
+                if (forceRefresh && match == null)
+                {
+                    // An expired list cannot confirm that a user has no PCSS access.
+                    throw;
+                }
                 return match == null ? null : new PcssUserMatch(match, UsedFallback: true);
             }
         }
+
+        private static PCSSAuthServices.UserItem FindUserByGuid(IEnumerable<PCSSAuthServices.UserItem> users, string userGuid) =>
+            users?.SingleOrDefault(user => string.Equals(user.GUID, userGuid, StringComparison.OrdinalIgnoreCase));
 
         private async Task<ICollection<PCSSAuthServices.UserItem>> GetFreshUsers(CancellationToken cancellationToken)
         {

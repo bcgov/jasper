@@ -18,7 +18,7 @@ namespace Scv.Api.Services
 
     public sealed record PcssUserMatch(PCSSAuthServices.UserItem User, bool UsedFallback = false);
 
-    internal sealed class PcssFallbackIdentityMismatchException()
+    public sealed class PcssFallbackIdentityMismatchException()
         : Exception("The live PCSS user identity contradicts the cached mapping.")
     {
     }

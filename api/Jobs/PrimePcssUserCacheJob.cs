@@ -17,6 +17,8 @@ namespace Scv.Api.Jobs
         ILogger<PrimePcssUserCacheJob> logger,
         IPcssAuthorizationService authorizationService) : RecurringJobBase<PrimePcssUserCacheJob>(configuration, cache, mapper, logger)
     {
+        private readonly IPcssAuthorizationService _authorizationService = authorizationService;
+
         public override string JobName => nameof(PrimePcssUserCacheJob);
 
         public override string CronSchedule
@@ -34,7 +36,7 @@ namespace Scv.Api.Jobs
             {
                 this.Logger.LogInformation("Starting to prime PCSS user cache.");
 
-                var users = await authorizationService.RefreshUsers();
+                var users = await _authorizationService.RefreshUsers();
 
                 this.Logger.LogInformation("Successfully primed PCSS user cache with {Count} users.", users.Count);
             }

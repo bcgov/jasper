@@ -419,7 +419,7 @@ namespace Scv.Api.Infrastructure.Authentication
                 IsActive = false,
             };
 
-            await pcssSyncService.UpdateUserFromPcss(userDto, forceUpdateCache: true, cancellationToken);
+            await pcssSyncService.UpdateUserFromPcss(userDto, true, cancellationToken);
 
             return userDto;
         }

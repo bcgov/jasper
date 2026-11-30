@@ -11,7 +11,6 @@ using System.Threading.Tasks;
 using LazyCache;
 using LazyCache.Providers;
 using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -201,7 +200,7 @@ public class AuthenticationServiceCollectionExtensionTests
         using var services = CreateAuthenticationServices(CreateConfiguration())
             .AddSingleton(users.Object)
             .AddSingleton(sync.Object)
-            .AddSingleton(Mock.Of<IHttpClientFactory>(factory => factory.CreateClient(nameof(CookieAuthenticationEvents)) == userInfoClient))
+            .AddSingleton(Mock.Of<IHttpClientFactory>(factory => factory.CreateClient(nameof(OpenIdConnectEvents)) == userInfoClient))
             .BuildServiceProvider();
         var options = GetOptions(services);
         var httpContext = new DefaultHttpContext { RequestServices = services, RequestAborted = cancellation.Token };

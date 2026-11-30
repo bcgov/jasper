@@ -52,9 +52,11 @@ namespace Scv.Api.Services
             _pcssAuthorizationServiceClient = pcssAuthorizationServiceClient;
             _cache = cache;
             _logger = logger;
+            var userExpiryMinutes = int.Parse(configuration.GetNonEmptyValue("Caching:UserExpiryMinutes"));
+            _cache.DefaultCachePolicy.DefaultCacheDurationSeconds = userExpiryMinutes * 60;
             _httpContextAccessor = httpContextAccessor;
             _timeProvider = timeProvider ?? TimeProvider.System;
-            _freshDuration = TimeSpan.FromMinutes(int.Parse(configuration.GetNonEmptyValue("Caching:UserExpiryMinutes")));
+            _freshDuration = TimeSpan.FromMinutes(userExpiryMinutes);
             _cacheState = CacheStates.GetValue(cache, _ => new UserCacheState());
         }
 
@@ -72,8 +74,7 @@ namespace Scv.Api.Services
             var cancellationToken = RequestAborted;
             var matchingUser = await FindUserByGuid(userGuid, forceRefresh: false, cancellationToken);
 
-            // A user newly added to PCSS may be missing from the cached list.
-            // On a cache miss, the initial fetch and forced refresh can each take up to 60 seconds.
+            // This insures that the cache will not ignore brand new users just added to PCSS. Also updates the cache here after fetching.
             if (matchingUser is null && forceRefresh)
             {
                 _logger.LogDebug("Force refreshing cache for userGuid: {UserGuid}", userGuid);
@@ -85,7 +86,7 @@ namespace Scv.Api.Services
         public async Task<OperationResult<IEnumerable<string>>> GetPcssUserRoleNames(int userId, string expectedGuid = null)
         {
             _logger.LogInformation("Fetching roles for user with ID {UserId}.", userId);
-            var user = await this._pcssAuthorizationServiceClient.GetUserAsync(userId, CancellationToken.None);
+            var user = await this._pcssAuthorizationServiceClient.GetUserAsync(userId);
 
             if (expectedGuid != null)
             {

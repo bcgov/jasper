@@ -165,7 +165,7 @@ namespace Scv.Api.Services
             return null;
         }
 
-        private bool ApplyUserChanges(UserDto userDto, List<string> groupIds, List<string> roleIds, int? judgeId, UserItem profile)
+        private bool ApplyUserChanges(UserDto userDto, List<string> groupIds, List<string> roleIds, int? judgeId, UserItem user)
         {
             var isActive = groupIds.Count > 0;
             var hasChanges = false;
@@ -176,23 +176,23 @@ namespace Scv.Api.Services
                 hasChanges = true;
             }
 
-            if (profile != null)
+            if (user != null)
             {
-                if (userDto.FirstName != profile.GivenName)
+                if (userDto.FirstName != user.GivenName)
                 {
-                    userDto.FirstName = profile.GivenName;
+                    userDto.FirstName = user.GivenName;
                     hasChanges = true;
                 }
 
-                if (userDto.LastName != profile.Surname)
+                if (userDto.LastName != user.Surname)
                 {
-                    userDto.LastName = profile.Surname;
+                    userDto.LastName = user.Surname;
                     hasChanges = true;
                 }
 
-                if (userDto.Email != null && userDto.Email != profile.Email)
+                if (userDto.Email != null && userDto.Email != user.Email)
                 {
-                    userDto.Email = profile.Email;
+                    userDto.Email = user.Email;
                     hasChanges = true;
                 }
             }

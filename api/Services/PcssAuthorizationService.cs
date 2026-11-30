@@ -25,7 +25,7 @@ namespace Scv.Api.Services
 
         private const string UsersCacheKey = "PCSS:Users";
         private static readonly TimeSpan UserListTimeout = TimeSpan.FromSeconds(60);
-        private static readonly TimeSpan FallbackWindow = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan FallbackWindow = TimeSpan.FromHours(8);
         // The scoped service and the priming job share the same LazyCache instance.
         private static readonly ConditionalWeakTable<IAppCache, UserCacheState> CacheStates = new();
         private readonly IAppCache _cache;

@@ -26,7 +26,7 @@ public class PcssUserListTests
 {
     private static readonly TimeSpan FreshDuration = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(60);
-    private static readonly TimeSpan FallbackWindow = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan FallbackWindow = TimeSpan.FromHours(8);
     private readonly UserItem _knownUser = new() { GUID = "known-guid", UserId = 42 };
     private readonly Mock<IAuthorizationServicesClient> _client = new();
     private readonly HttpContextAccessor _httpContext = new();

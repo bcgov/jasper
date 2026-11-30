@@ -86,7 +86,7 @@ namespace Scv.Api.Services
         public async Task<OperationResult<IEnumerable<string>>> GetPcssUserRoleNames(int userId, string expectedGuid = null)
         {
             _logger.LogInformation("Fetching roles for user with ID {UserId}.", userId);
-            var user = await this._pcssAuthorizationServiceClient.GetUserAsync(userId);
+            var user = await this._pcssAuthorizationServiceClient.GetUserAsync(userId, CancellationToken.None);
 
             if (expectedGuid != null)
             {

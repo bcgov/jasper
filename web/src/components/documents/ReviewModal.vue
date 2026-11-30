@@ -250,28 +250,29 @@
   const submitReview = async (status: OrderReviewStatus) => {
     if (submitting.value) return;
 
-    const documentData = '';
-    let supportingDocumentData = '';
-    // When the order is signable, ignore any uploaded file so submission follows the signed path.
-    if (selectedUpload.value && !props.canApprove) {
-      const arrayBuffer = await selectedUpload.value.arrayBuffer();
-      supportingDocumentData = arrayBufferToBase64(arrayBuffer);
-    }
-
-    const review: OrderReview = {
-      comments: comments.value,
-      status: status,
-      signed:
-        status === OrderReviewStatus.Approved ||
-        (status === OrderReviewStatus.OrderMade && !supportingDocumentData), // Submitting an order without a supporting document is considered signed
-      documentData,
-      supportingDocumentData,
-    };
-
     submitting.value = true;
     submitError.value = '';
     pendingStatus.value = status;
+
     try {
+      const documentData = '';
+      let supportingDocumentData = '';
+      // When the order is signable, ignore any uploaded file so submission follows the signed path.
+      if (selectedUpload.value && !props.canApprove) {
+        const arrayBuffer = await selectedUpload.value.arrayBuffer();
+        supportingDocumentData = arrayBufferToBase64(arrayBuffer);
+      }
+
+      const review: OrderReview = {
+        comments: comments.value,
+        status: status,
+        signed:
+          status === OrderReviewStatus.Approved ||
+          (status === OrderReviewStatus.OrderMade && !supportingDocumentData), // Submitting an order without a supporting document is considered signed
+        documentData,
+        supportingDocumentData,
+      };
+
       await props.reviewOrder(review);
       submitted.value = true;
       startAutoClose();

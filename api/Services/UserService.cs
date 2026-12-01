@@ -48,9 +48,8 @@ public class UserService(
             errors.Add("User ID is not found.");
         }
 
-        // When editing, only throw error if the email belongs to a different user
-        var user = (await this.Repo.FindAsync(u => u.Email == dto.Email)).SingleOrDefault();
-        if (user != null && (!isEdit || user.Id != dto.Id))
+        var usersWithEmail = await this.Repo.FindAsync(u => u.Email == dto.Email);
+        if (usersWithEmail.Any(user => !isEdit || user.Id != dto.Id))
         {
             errors.Add("Email address is already used.");
         }

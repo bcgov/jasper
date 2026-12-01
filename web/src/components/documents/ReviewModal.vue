@@ -111,6 +111,16 @@
                 : 'Document signature is required before submitting.'
             }}
           </v-alert>
+          <v-alert
+            v-if="submitError"
+            type="error"
+            variant="tonal"
+            density="comfortable"
+            :class="{ 'mt-3': !canApprove }"
+            data-testid="review-submit-error"
+          >
+            {{ submitError }}
+          </v-alert>
         </v-card-text>
         <!-- Actions -->
         <v-card-actions class="px-6 py-4">
@@ -186,6 +196,7 @@
   const selectedUpload = ref<File | null>(null);
   const submitted = ref<boolean>(false);
   const submitting = ref<boolean>(false);
+  const submitError = ref<string>('');
   const pendingStatus = ref<OrderReviewStatus | null>(null);
   const autoCloseSeconds = ref<number>(0);
   const closeBlocked = ref<boolean>(false);
@@ -217,41 +228,57 @@
       comments.value = '';
       submitted.value = false;
       submitting.value = false;
+      submitError.value = '';
       pendingStatus.value = null;
       closeBlocked.value = false;
       cancelAutoClose();
     }
   });
 
+  const DEFAULT_SUBMIT_ERROR =
+    'Unable to submit your review. Please try again or contact your Administrator.';
+
+  const getSubmitErrorMessage = (error: any): string => {
+    const data = error?.originalError?.response?.data;
+    const messages: unknown = Array.isArray(data) ? data : data?.error;
+    if (Array.isArray(messages) && messages.length > 0) {
+      return messages.join(' ');
+    }
+    return DEFAULT_SUBMIT_ERROR;
+  };
+
   const submitReview = async (status: OrderReviewStatus) => {
     if (submitting.value) return;
 
-    const documentData = '';
-    let supportingDocumentData = '';
-    // When the order is signable, ignore any uploaded file so submission follows the signed path.
-    if (selectedUpload.value && !props.canApprove) {
-      const arrayBuffer = await selectedUpload.value.arrayBuffer();
-      supportingDocumentData = arrayBufferToBase64(arrayBuffer);
-    }
-
-    const review: OrderReview = {
-      comments: comments.value,
-      status: status,
-      signed:
-        status === OrderReviewStatus.Approved ||
-        (status === OrderReviewStatus.OrderMade && !supportingDocumentData), // Submitting an order without a supporting document is considered signed
-      documentData,
-      supportingDocumentData,
-    };
-
     submitting.value = true;
+    submitError.value = '';
     pendingStatus.value = status;
+
     try {
+      const documentData = '';
+      let supportingDocumentData = '';
+      // When the order is signable, ignore any uploaded file so submission follows the signed path.
+      if (selectedUpload.value && !props.canApprove) {
+        const arrayBuffer = await selectedUpload.value.arrayBuffer();
+        supportingDocumentData = arrayBufferToBase64(arrayBuffer);
+      }
+
+      const review: OrderReview = {
+        comments: comments.value,
+        status: status,
+        signed:
+          status === OrderReviewStatus.Approved ||
+          (status === OrderReviewStatus.OrderMade && !supportingDocumentData), // Submitting an order without a supporting document is considered signed
+        documentData,
+        supportingDocumentData,
+      };
+
       await props.reviewOrder(review);
       submitted.value = true;
       startAutoClose();
     } catch (error) {
       console.error('Order review submission failed:', error);
+      submitError.value = getSubmitErrorMessage(error);
     } finally {
       submitting.value = false;
       pendingStatus.value = null;

@@ -121,6 +121,12 @@ Run fresh previews of both proposed policies before deploying to each environmen
 
 Complete development checks before merging: `publish-infra.yml` applies on pushes to `master`, defaulting to `lz-dev`. Repeat the gates for test and production, then verify required images and normal ECS/Lambda operation after deployment.
 
+## Failure email environment
+
+The API task definition sets `DEPLOYMENT_ENVIRONMENT` from the Terraform deployment name. The `lz-dev`, `lz-test`, and `lz-prod` deployments produce `[DEV]`, `[TEST]`, and `[PROD]` subjects. API instances with a missing or unrecognized value use `[UNKNOWN]`.
+
+Apply the infrastructure change in each environment so the API task definition includes the setting. The API adds the prefix after rendering `Job Failure` and `Order Submission Failed` subjects. Existing database templates and configured subject text require no manual update. New databases receive the templates through the existing seeder.
+
 ## Connecting to an ECS container
 
 The DevContainer for the project includes the tools needed to shell into an ECS container. This includes the `aws` cli and the AWS Session Manager Plugin.

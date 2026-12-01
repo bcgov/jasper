@@ -41,8 +41,8 @@ public class SubmitOrderJob(
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Unexpected error submitting order {OrderId}.", orderId);
-            throw;
+            _logger.LogError(ex, "Unexpected error submitting order {OrderId}.", orderId.SanitizeForLog());
+            throw new InvalidOperationException($"Unexpected error submitting order {orderId}.", ex);
         }
 
         if (!result.Succeeded)
@@ -69,7 +69,7 @@ public class SubmitOrderJob(
             var order = await _orderService.GetByIdAsync(orderId);
             if (order is null)
             {
-                _logger.LogWarning("Order {OrderId} not found when preparing the extraction failure email.", orderId);
+                _logger.LogWarning("Order {OrderId} not found when preparing the extraction failure email.", orderId.SanitizeForLog());
                 return;
             }
 
@@ -81,7 +81,7 @@ public class SubmitOrderJob(
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to notify support of the extraction failure for order {OrderId}.", orderId);
+            _logger.LogError(ex, "Failed to notify support of the extraction failure for order {OrderId}.", orderId.SanitizeForLog());
         }
     }
 

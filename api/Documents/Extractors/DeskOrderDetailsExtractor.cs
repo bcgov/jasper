@@ -12,7 +12,7 @@ using Scv.Models.Order;
 
 namespace Scv.Api.Documents.Extractors;
 
-internal enum DeskOrderExtractionError
+public enum DeskOrderExtractionError
 {
     Unexpected,
     InvalidWordDocument,
@@ -20,7 +20,7 @@ internal enum DeskOrderExtractionError
     InvalidSignatureMarker
 }
 
-internal sealed class DeskOrderExtractionException(DeskOrderExtractionError error, Exception innerException = null)
+public sealed class DeskOrderExtractionException(DeskOrderExtractionError error, Exception innerException = null)
     : Exception($"Failed to extract details from the Word desk order ({error}).", innerException)
 {
     public DeskOrderExtractionError Error { get; } = error;

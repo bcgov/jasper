@@ -68,7 +68,7 @@ public class AuthenticationServiceCollectionExtensionTests
         _userService.Setup(s => s.GetByIdWithPermissionsAsync(UserId)).ReturnsAsync(persisted);
         _userService.Setup(s => s.UpdateFromPcssAsync(user)).ReturnsAsync(OperationResult.Success());
         _pcssSyncService.Setup(s => s.UpdateUserFromPcss(user, CancellationToken.None))
-            .Callback<UserDto>(dto =>
+            .Callback<UserDto, CancellationToken>((dto, _) =>
             {
                 if (outcome == PcssSyncOutcome.NoAccess)
                 {
@@ -124,8 +124,8 @@ public class AuthenticationServiceCollectionExtensionTests
         _userService.Setup(s => s.GetForPcssSyncAsync(NativeGuid, Email)).ReturnsAsync(user);
         _userService.Setup(s => s.GetByIdWithPermissionsAsync(UserId)).ReturnsAsync(persisted);
         _userService.Setup(s => s.UpdateFromPcssAsync(user)).ReturnsAsync(OperationResult.Success());
-        _pcssSyncService.Setup(s => s.UpdateUserFromPcss(user))
-            .Callback<UserDto>(dto => dto.JudgeId = null)
+        _pcssSyncService.Setup(s => s.UpdateUserFromPcss(user, CancellationToken.None))
+            .Callback<UserDto, CancellationToken>((dto, _) => dto.JudgeId = null)
             .ReturnsAsync(new PcssSyncResult(PcssSyncOutcome.Synchronized, HasChanges: true));
 
         using var services = CreateServices();
@@ -281,7 +281,7 @@ public class AuthenticationServiceCollectionExtensionTests
         _userService.Setup(s => s.GetForPcssSyncAsync(NativeGuid, Email)).ReturnsAsync(user);
         _userService.Setup(s => s.GetByIdWithPermissionsAsync(UserId)).ReturnsAsync(persisted);
         _pcssSyncService.Setup(s => s.UpdateUserFromPcss(user, CancellationToken.None))
-            .Callback<UserDto>(dto =>
+            .Callback<UserDto, CancellationToken>((dto, _) =>
             {
                 dto.Id = "partial-user";
                 dto.IsActive = !isActive;
@@ -395,7 +395,7 @@ public class AuthenticationServiceCollectionExtensionTests
         _userService.Setup(s => s.AddAsync(It.IsAny<UserDto>())).ReturnsAsync(OperationResult<UserDto>.Success(persistedUser));
         _userService.Setup(s => s.GetByIdWithPermissionsAsync(UserId)).ReturnsAsync(persistedUser);
         _pcssSyncService.Setup(s => s.UpdateUserFromPcss(It.IsAny<UserDto>(), CancellationToken.None))
-            .Callback<UserDto>(user => user.IsActive = shouldBeActive)
+            .Callback<UserDto, CancellationToken>((user, _) => user.IsActive = shouldBeActive)
             .ReturnsAsync(new PcssSyncResult(outcome));
 
         using var services = CreateServices();

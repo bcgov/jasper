@@ -113,14 +113,9 @@ public class UsersController(
     {
         var userId = User.UserId();
         _logger.LogInformation("User Id {UserId}, requested access", userId);
-        if (string.IsNullOrWhiteSpace(userId))
+        if (string.IsNullOrWhiteSpace(userId) || !ObjectId.TryParse(userId, out _))
         {
             return BadRequest("Invalid user. Please contact the JASPER admin.");
-        }
-
-        if (!ObjectId.TryParse(userId, out _))
-        {
-            return BadRequest("Invalid ID.");
         }
 
         var userWithRoles = await Service.GetByIdWithPermissionsAsync(userId);

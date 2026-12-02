@@ -8,6 +8,7 @@ import {
   mdiAlphaIBoxOutline,
   mdiFileDocumentMultipleOutline,
   mdiFountainPenTip,
+  mdiLoading,
   mdiNotebookOutline,
 } from '@mdi/js';
 import { Instance, ToolbarItem } from '@nutrient-sdk/viewer';
@@ -27,6 +28,10 @@ export class OrderPDFStrategy extends FilePDFStrategy {
   private readonly showOrderReviewOptions: boolean = false;
   private currentOrder: Order | null = null;
   private judgeId: number | null = null;
+  private currentPageHasSignature = false;
+  private isTrackingSignature = false;
+  private readonly pendingImageIds = new Set<string>();
+  private signatureRefreshToken = 0;
   private readonly stopJudgeIdWatch: WatchStopHandle;
 
   private static readonly DEFAULT_SIGN_IMAGE_WIDTH = 210;
@@ -266,9 +271,11 @@ export class OrderPDFStrategy extends FilePDFStrategy {
     });
 
     if (this.hasSignature) {
+      this.trackSignatureOnCurrentPage(context);
       additionalToolbarItems.push(
         this.createImageToolbarItem(context, {
           id: OrderPDFStrategy.ID_ADD_SIGNATURE,
+          disabled: this.currentPageHasSignature,
           title: 'Add Signature',
           iconPath: mdiFountainPenTip,
           fetchImage: () => this.userService.getSignature(),
@@ -322,33 +329,134 @@ export class OrderPDFStrategy extends FilePDFStrategy {
       description: string;
       width: number;
       height: number;
+      disabled?: boolean;
     }
   ): ToolbarItem {
     return {
       type: 'custom',
       id: config.id,
       title: config.title,
-      icon: `<svg><path d="${config.iconPath}"/></svg>`,
-      onPress: () =>
-        this.addImageToPage(
-          context,
-          config.fetchImage,
-          config.description,
-          config.width,
-          config.height
-        ),
+      disabled: config.disabled,
+      icon: OrderPDFStrategy.createIcon(config.iconPath),
+      onPress: () => this.addImageToPage(context, config),
     };
+  }
+
+  private static createIcon(iconPath: string): string {
+    return `<svg><path d="${iconPath}"/></svg>`;
+  }
+
+  private static createSpinnerIcon(): string {
+    return `<svg><path d="${mdiLoading}"><animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur="1s" repeatCount="indefinite"/></path></svg>`;
+  }
+
+  private isImageItemDisabled(id: string): boolean {
+    return (
+      this.pendingImageIds.has(id) ||
+      (id === OrderPDFStrategy.ID_ADD_SIGNATURE && this.currentPageHasSignature)
+    );
+  }
+
+  // Shows a spinner and disables the button while its image is being added.
+  private syncImageToolbarItem(
+    instance: Instance,
+    id: string,
+    iconPath: string
+  ): void {
+    const icon = this.pendingImageIds.has(id)
+      ? OrderPDFStrategy.createSpinnerIcon()
+      : OrderPDFStrategy.createIcon(iconPath);
+    const disabled = this.isImageItemDisabled(id);
+
+    instance.setToolbarItems((items) =>
+      items.map((item) => (item.id === id ? { ...item, icon, disabled } : item))
+    );
+  }
+
+  // Disables the "Add Signature" button while the current page already has a signature.
+  private trackSignatureOnCurrentPage(context: PDFViewerToolbarContext): void {
+    if (this.isTrackingSignature) {
+      return;
+    }
+    this.isTrackingSignature = true;
+
+    const { instance } = context;
+    const refresh = () => void this.refreshSignatureState(context);
+
+    [
+      'annotations.create',
+      'annotations.update',
+      'annotations.delete',
+      'annotations.load',
+      'viewState.currentPageIndex.change',
+    ].forEach((eventName) =>
+      instance.addEventListener(eventName as 'annotations.create', refresh)
+    );
+
+    refresh();
+  }
+
+  private async refreshSignatureState(
+    context: PDFViewerToolbarContext
+  ): Promise<void> {
+    const { instance, nutrientViewer } = context;
+    const token = ++this.signatureRefreshToken;
+
+    try {
+      const annotations = await instance.getAnnotations(
+        instance.viewState.currentPageIndex
+      );
+      const hasSignature = annotations.some(
+        (a) =>
+          a instanceof nutrientViewer.Annotations.ImageAnnotation &&
+          a.description === OrderPDFStrategy.SIGNATURE_DESCRIPTION
+      );
+
+      if (
+        token !== this.signatureRefreshToken ||
+        hasSignature === this.currentPageHasSignature
+      ) {
+        return;
+      }
+
+      this.currentPageHasSignature = hasSignature;
+      const disabled = this.isImageItemDisabled(
+        OrderPDFStrategy.ID_ADD_SIGNATURE
+      );
+      instance.setToolbarItems((items) =>
+        items.map((item) =>
+          item.id === OrderPDFStrategy.ID_ADD_SIGNATURE
+            ? { ...item, disabled }
+            : item
+        )
+      );
+    } catch (error) {
+      console.warn('Failed to refresh signature toolbar state:', error);
+    }
   }
 
   private async addImageToPage(
     context: PDFViewerToolbarContext,
-    fetchImage: () => Promise<Blob>,
-    description: string,
-    imageWidth: number,
-    imageHeight: number
+    config: {
+      id: string;
+      iconPath: string;
+      fetchImage: () => Promise<Blob>;
+      description: string;
+      width: number;
+      height: number;
+    }
   ): Promise<void> {
+    const { id, iconPath, fetchImage, description } = config;
+    const { instance, nutrientViewer } = context;
+
+    // Guards against a second click before the toolbar re-renders.
+    if (this.pendingImageIds.has(id)) {
+      return;
+    }
+    this.pendingImageIds.add(id);
+    this.syncImageToolbarItem(instance, id, iconPath);
+
     try {
-      const { instance, nutrientViewer } = context;
       const pageIndex = instance.viewState.currentPageIndex;
 
       const blob = await fetchImage();
@@ -361,7 +469,7 @@ export class OrderPDFStrategy extends FilePDFStrategy {
       const { width, height } = pageInfo;
 
       const { width: fitWidth, height: fitHeight } =
-        await OrderPDFStrategy.fitToBox(blob, imageWidth, imageHeight);
+        await OrderPDFStrategy.fitToBox(blob, config.width, config.height);
 
       const annotation = new nutrientViewer.Annotations.ImageAnnotation({
         pageIndex,
@@ -393,6 +501,13 @@ export class OrderPDFStrategy extends FilePDFStrategy {
         '❌ Error'
       );
       console.error(`${errorMessage}:`, error);
+    } finally {
+      // Resolve the signature state first so the button doesn't briefly re-enable.
+      if (id === OrderPDFStrategy.ID_ADD_SIGNATURE) {
+        await this.refreshSignatureState(context);
+      }
+      this.pendingImageIds.delete(id);
+      this.syncImageToolbarItem(instance, id, iconPath);
     }
   }
 

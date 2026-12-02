@@ -170,6 +170,9 @@ const createMockContext = (
       pageInfoForIndex: vi.fn().mockReturnValue({ width: 600, height: 800 }),
       create: vi.fn().mockResolvedValue([createdAnnotation]),
       setSelectedAnnotations: vi.fn(),
+      addEventListener: vi.fn(),
+      getAnnotations: vi.fn().mockResolvedValue([]),
+      setToolbarItems: vi.fn(),
       contentDocument: { documentElement: document.createElement('html') },
     },
     nutrientViewer: {
@@ -789,6 +792,148 @@ describe('OrderPDFStrategy', () => {
           description: 'Signature',
         })
       );
+    });
+
+    describe('add-signature disabled state', () => {
+      const setup = (annotations: unknown[]) => {
+        mockCommonStore.userInfo = {
+          judgeId: 11,
+          hasSignature: true,
+          hasInitials: false,
+        };
+        const context = createMockContext();
+        (
+          context.instance.getAnnotations as ReturnType<typeof vi.fn>
+        ).mockResolvedValue(annotations);
+        const strategy = new OrderPDFStrategy();
+        const item = strategy
+          .addCustomToolbarItems(context)
+          .find((toolbarItem) => toolbarItem.id === 'add-signature');
+        return { context, item };
+      };
+
+      const makeSignature = (
+        context: PDFViewerToolbarContext,
+        description: string
+      ) =>
+        new (
+          context.nutrientViewer.Annotations.ImageAnnotation as unknown as {
+            new (config: Record<string, unknown>): unknown;
+          }
+        )({ description });
+
+      it('is enabled initially and subscribes to annotation and page changes', () => {
+        const { context, item } = setup([]);
+
+        expect(item?.disabled).toBe(false);
+        const events = (
+          context.instance.addEventListener as ReturnType<typeof vi.fn>
+        ).mock.calls.map(([name]) => name);
+        expect(events).toEqual(
+          expect.arrayContaining([
+            'annotations.create',
+            'annotations.delete',
+            'viewState.currentPageIndex.change',
+          ])
+        );
+      });
+
+      it('disables the toolbar item when the current page has a signature', async () => {
+        const context = createMockContext();
+        const signature = makeSignature(context, 'Signature');
+        (
+          context.instance.getAnnotations as ReturnType<typeof vi.fn>
+        ).mockResolvedValue([signature]);
+        mockCommonStore.userInfo = {
+          judgeId: 11,
+          hasSignature: true,
+          hasInitials: false,
+        };
+
+        const strategy = new OrderPDFStrategy();
+        strategy.addCustomToolbarItems(context);
+        await vi.waitFor(() =>
+          expect(context.instance.setToolbarItems).toHaveBeenCalled()
+        );
+
+        const updater = (
+          context.instance.setToolbarItems as ReturnType<typeof vi.fn>
+        ).mock.calls[0][0];
+        const result = updater([
+          { id: 'add-signature', disabled: false },
+          { id: 'add-initials' },
+        ]);
+        expect(result).toEqual([
+          { id: 'add-signature', disabled: true },
+          { id: 'add-initials' },
+        ]);
+      });
+
+      it('ignores non-signature image annotations', async () => {
+        const context = createMockContext();
+        const initials = makeSignature(context, 'Initials');
+        (
+          context.instance.getAnnotations as ReturnType<typeof vi.fn>
+        ).mockResolvedValue([initials]);
+        mockCommonStore.userInfo = {
+          judgeId: 11,
+          hasSignature: true,
+          hasInitials: false,
+        };
+
+        const strategy = new OrderPDFStrategy();
+        strategy.addCustomToolbarItems(context);
+        await vi.waitFor(() =>
+          expect(context.instance.getAnnotations).toHaveBeenCalled()
+        );
+        await Promise.resolve();
+
+        expect(context.instance.setToolbarItems).not.toHaveBeenCalled();
+      });
+    });
+
+    it('shows a spinner and ignores repeat clicks while the image is loading', async () => {
+      mockCommonStore.userInfo = {
+        judgeId: 11,
+        hasSignature: false,
+        hasInitials: true,
+      };
+      let resolveBlob!: (blob: Blob) => void;
+      mockUserService.getInitials.mockReturnValue(
+        new Promise<Blob>((resolve) => (resolveBlob = resolve))
+      );
+      const context = createMockContext();
+      const setToolbarItems = context.instance.setToolbarItems as ReturnType<
+        typeof vi.fn
+      >;
+
+      const strategy = new OrderPDFStrategy();
+      const item = strategy
+        .addCustomToolbarItems(context)
+        .find((toolbarItem) => toolbarItem.id === 'add-initials');
+      const onPress = (item as unknown as { onPress: () => Promise<void> })
+        .onPress;
+
+      const first = onPress();
+      const second = onPress();
+
+      expect(mockUserService.getInitials).toHaveBeenCalledTimes(1);
+      expect(setToolbarItems).toHaveBeenCalledTimes(1);
+      const busyItems = setToolbarItems.mock.calls[0][0]([
+        { id: 'add-initials', icon: 'original' },
+      ]);
+      expect(busyItems[0].disabled).toBe(true);
+      expect(busyItems[0].icon).toContain('animateTransform');
+
+      resolveBlob(new Blob(['i'], { type: 'image/png' }));
+      await first;
+      await second;
+
+      const idleItems = setToolbarItems.mock.calls[1][0]([
+        { id: 'add-initials', icon: 'busy' },
+      ]);
+      expect(idleItems[0].disabled).toBe(false);
+      expect(idleItems[0].icon).not.toContain('animateTransform');
     });
 
     it('add-initials logs an error when adding the annotation fails', async () => {

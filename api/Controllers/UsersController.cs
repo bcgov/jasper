@@ -113,7 +113,10 @@ public class UsersController(
     {
         var userId = User.UserId();
         _logger.LogInformation("User Id {UserId}, requested access", userId);
-        if (string.IsNullOrWhiteSpace(userId))
+        if (string.IsNullOrWhiteSpace(userId) || !ObjectId.TryParse(userId, out _))
+        {
+            return BadRequest("Invalid user. Please contact the JASPER admin.");
+        }
         {
             return BadRequest("Invalid user. Please contact the JASPER admin.");
         }

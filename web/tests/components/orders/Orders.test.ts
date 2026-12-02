@@ -35,6 +35,20 @@ vi.mock('@/stores', () => ({
   }),
 }));
 
+// Mock useAutoRefresh (covered by its own tests) so we can assert how Orders.vue wires it up
+const { mockSetupAutoRefresh, mockUseAutoRefresh } = vi.hoisted(() => {
+  const mockSetupAutoRefresh = vi.fn();
+  return {
+    mockSetupAutoRefresh,
+    mockUseAutoRefresh: vi.fn(() => ({
+      setupAutoRefresh: mockSetupAutoRefresh,
+    })),
+  };
+});
+vi.mock('@/composables/useAutoRefresh', () => ({
+  useAutoRefresh: mockUseAutoRefresh,
+}));
+
 // Mock vue-router's useRoute (Orders.vue derives isDeskOrdersView from route.name)
 const mockRoute = { name: 'Orders' };
 vi.mock('vue-router', () => ({
@@ -110,8 +124,13 @@ describe('Orders.vue', () => {
     mockOrdersStore = {
       isLoading: false,
       orders: [mockPendingOrder, mockApprovedOrder],
+      lastFetched: null,
       initialize: vi.fn(),
+      fetchOrders: vi.fn().mockResolvedValue(undefined),
     };
+
+    mockUseAutoRefresh.mockClear();
+    mockSetupAutoRefresh.mockClear();
 
     mockCourtFileSearchStore = {
       addFilesForViewing: vi.fn(),
@@ -145,6 +164,90 @@ describe('Orders.vue', () => {
 
     expect(wrapper.find('v-skeleton-loader').exists()).toBe(true);
     expect(wrapper.find('.my-4').exists()).toBe(false);
+  });
+
+  it('does not render skeleton loader when refreshing after a previous fetch', () => {
+    mockOrdersStore.isLoading = true;
+    mockOrdersStore.lastFetched = new Date();
+
+    const wrapper = createWrapper();
+
+    expect(wrapper.find('v-skeleton-loader').exists()).toBe(false);
+    expect(wrapper.find('.my-4').exists()).toBe(true);
+  });
+
+  it('does not render skeleton loader when not loading and nothing fetched yet', () => {
+    mockOrdersStore.isLoading = false;
+    mockOrdersStore.lastFetched = null;
+
+    const wrapper = createWrapper();
+
+    expect(wrapper.find('v-skeleton-loader').exists()).toBe(false);
+    expect(wrapper.find('.my-4').exists()).toBe(true);
+  });
+
+  describe('auto refresh', () => {
+    const getAutoRefreshArgs = () => {
+      const [canRefresh, onRefresh, isLoading] = mockUseAutoRefresh.mock
+        .calls[0] as unknown as [
+        () => boolean,
+        () => Promise<void>,
+        () => boolean,
+      ];
+      return { canRefresh, onRefresh, isLoading };
+    };
+
+    it('initializes the orders store and sets up auto refresh on mount', () => {
+      createWrapper();
+
+      expect(mockOrdersStore.initialize).toHaveBeenCalledTimes(1);
+      expect(mockOrdersStore.initialize).toHaveBeenCalledWith(
+        mockOrderService,
+        expect.anything()
+      );
+      expect(mockUseAutoRefresh).toHaveBeenCalledTimes(1);
+      expect(mockSetupAutoRefresh).toHaveBeenCalledTimes(1);
+    });
+
+    it('allows refresh when the user has a judgeId', () => {
+      createWrapper();
+
+      expect(getAutoRefreshArgs().canRefresh()).toBe(true);
+    });
+
+    it('does not allow refresh when the user has no judgeId', () => {
+      const originalJudgeId = mockUserInfo.judgeId;
+      mockUserInfo.judgeId = undefined as any;
+
+      try {
+        createWrapper();
+
+        expect(getAutoRefreshArgs().canRefresh()).toBe(false);
+      } finally {
+        mockUserInfo.judgeId = originalJudgeId;
+      }
+    });
+
+    it('refreshes by fetching orders with the order service', async () => {
+      createWrapper();
+
+      await getAutoRefreshArgs().onRefresh();
+
+      expect(mockOrdersStore.fetchOrders).toHaveBeenCalledWith(
+        mockOrderService
+      );
+    });
+
+    it('reports the orders store loading state', () => {
+      createWrapper();
+      const { isLoading } = getAutoRefreshArgs();
+
+      mockOrdersStore.isLoading = false;
+      expect(isLoading()).toBe(false);
+
+      mockOrdersStore.isLoading = true;
+      expect(isLoading()).toBe(true);
+    });
   });
 
   it('renders expansion panels when not loading', () => {

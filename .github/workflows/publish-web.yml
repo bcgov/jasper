@@ -35,7 +35,7 @@ jobs:
 
     strategy:
       matrix:
-        node-major-version: [22]
+        node-major-version: [24]
         node-minor-version: [x]
 
     steps:

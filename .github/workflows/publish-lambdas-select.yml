@@ -15,7 +15,7 @@ on:
 
 env:
   WORKING_DIRECTORY: ./aws
-  NODE_VERSION: 22
+  NODE_VERSION: 24
   GITHUB_IMAGE_REPO: ghcr.io/bcgov/jasper
 
 jobs:

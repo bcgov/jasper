@@ -127,7 +127,7 @@ build-web() {
   docker build \
     -t "${COMPOSE_PROJECT_NAME}-web" \
     --build-arg IMAGE_PREFIX=${COMPOSE_PROJECT_NAME}- \
-    --build-arg NODE_VERSION=22 \
+    --build-arg NODE_VERSION=24 \
     --build-arg NGINX_RUNTIME_SRC='../docker/nginx-runtime' \
     --build-arg VUE_ON_NGINX_SRC='../docker/vue-on-nginx' \
     --build-arg WEB_SRC='./web' \
@@ -144,7 +144,7 @@ build-web-dev() {
   echo -e "----------------------------------------------------------------------------------------------------"
   docker build \
     -t "${COMPOSE_PROJECT_NAME}-web-dev" \
-    --build-arg NODE_VERSION=22 \
+    --build-arg NODE_VERSION=24 \
     --build-arg VITE_PORT=1339 \
     --build-arg WEB_SRC='./web' \
     -f './web/Dockerfile.local' '..'

@@ -11,7 +11,7 @@ on:
 
 env:
   WORKING_DIRECTORY: ./aws
-  NODE_VERSION: 22
+  NODE_VERSION: 24
 
 jobs:
   build-and-test:

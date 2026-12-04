@@ -27,7 +27,7 @@ public class UserArtifactServiceTests
     private const string CurrentUserId = "user-1";
     private const string OtherUserId = "user-2";
 
-    private readonly Mock<IRepositoryBase<UserArtifact>> _repo = new();
+    private readonly Mock<IUserArtifactRepository> _repo = new();
     private readonly Mock<ILogger<UserArtifactService>> _logger = new();
     private readonly Mock<ICurrentUser> _currentUser = new();
     private readonly Mock<ICourtFileService> _courtFileService = new();

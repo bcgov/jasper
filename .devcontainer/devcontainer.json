@@ -12,6 +12,9 @@
     "ghcr.io/devcontainers/features/aws-cli:1": {},
     "ghcr.io/devcontainers/features/terraform:1": {},
     "ghcr.io/devcontainers/features/docker-from-docker:1.6.4": {},
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "22"
+    },
     "ghcr.io/devcontainers-extra/features/aws-cdk:2": {},
     "ghcr.io/dhoeric/features/tfsec:1": {}
   },
@@ -49,6 +52,7 @@
   "containerEnv": {
     "LOCAL_WORKSPACE_FOLDER": "${localWorkspaceFolder}"
   },
+  "initializeCommand": "docker network inspect jasper_default --format \"{{.Name}}\" || docker network create --label com.docker.compose.project=jasper --label com.docker.compose.network=default jasper_default",
   "runArgs": [
     "--network",
     "jasper_default",

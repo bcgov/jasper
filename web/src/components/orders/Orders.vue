@@ -1,7 +1,7 @@
 <template>
   <v-skeleton-loader
-    v-if="ordersStore.isLoading"
-    :loading="ordersStore.isLoading"
+    v-if="isInitialLoading"
+    :loading="isInitialLoading"
     type="table"
   ></v-skeleton-loader>
   <div class="my-4 mx-2" v-else>
@@ -65,6 +65,7 @@
   </div>
 </template>
 <script lang="ts" setup>
+  import { useAutoRefresh } from '@/composables/useAutoRefresh';
   import { isDeskOrder, isPendingOrder } from '@/composables/useOrderCounts';
   import { OrderService } from '@/services';
   import {
@@ -95,6 +96,10 @@
     )
   );
 
+  const isInitialLoading = computed(
+    () => ordersStore.isLoading && !ordersStore.lastFetched
+  );
+
   // Only show completed orders that were received within the last 30 days.
   const COMPLETED_ORDERS_CUTOFF_DAYS = 30;
 
@@ -105,9 +110,18 @@
   // Create a reactive reference to judgeId for the orders store
   const judgeId = computed(() => commonStore.userInfo?.judgeId ?? null);
 
+  const { setupAutoRefresh } = useAutoRefresh(
+    () => !!judgeId.value,
+    async () => {
+      await ordersStore.fetchOrders(orderService);
+    },
+    () => ordersStore.isLoading
+  );
+
   onMounted(async () => {
     // Initialize orders store with reactive judgeId source
     ordersStore.initialize(orderService, judgeId);
+    setupAutoRefresh();
   });
 
   const pendingOrders = computed(() =>

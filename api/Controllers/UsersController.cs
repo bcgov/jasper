@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using System.Threading.Tasks;
 using FluentValidation;
@@ -39,7 +39,7 @@ public class UsersController(
     /// </summary>
     /// <returns>Active users</returns>
     [HttpGet]
-    [RequiresPermission(permissions: Permission.LOCK_UNLOCK_USERS)]
+    [RequiresPermission(permissions: Permission.UPDATE_PERMISSIONS_GROUPS)]
     public override Task<IActionResult> GetAll()
     {
         return base.GetAll();
@@ -153,7 +153,7 @@ public class UsersController(
     /// <returns>The result of the upload operation.</returns>
     [HttpPost]
     [Route("{id}/signature")]
-    [RequiresPermission(permissions: Permission.LOCK_UNLOCK_USERS)]
+    [RequiresPermission(permissions: Permission.UPDATE_PERMISSIONS_GROUPS)]
     public Task<IActionResult> UploadSignature([FromRoute, ObjectId] string id, [FromForm] FileUploadRequest request)
         => UploadImageAsync(request, (file, contentType) => base.Service.UploadSignatureAsync(id, file, contentType));
 
@@ -165,7 +165,7 @@ public class UsersController(
     /// <returns>The result of the upload operation.</returns>
     [HttpPost]
     [Route("{id}/initials")]
-    [RequiresPermission(permissions: Permission.LOCK_UNLOCK_USERS)]
+    [RequiresPermission(permissions: Permission.UPDATE_PERMISSIONS_GROUPS)]
     public Task<IActionResult> UploadInitials([FromRoute, ObjectId] string id, [FromForm] FileUploadRequest request)
         => UploadImageAsync(request, (file, contentType) => base.Service.UploadInitialsAsync(id, file, contentType));
 

@@ -31,7 +31,7 @@ public abstract class AccessControlManagementControllerBase<TService, TDto>(
     /// </summary>
     /// <returns>List of data.</returns>
     [HttpGet]
-    [RequiresPermission(permissions: Permission.LOCK_UNLOCK_USERS)]
+    [RequiresPermission(permissions: Permission.UPDATE_PERMISSIONS_GROUPS)]
     public virtual async Task<IActionResult> GetAll()
     {
         return Ok(await this.Service.GetAllAsync());
@@ -43,7 +43,7 @@ public abstract class AccessControlManagementControllerBase<TService, TDto>(
     /// <param name="id">The id used to query the specific data.</param>
     /// <returns>Data based from id.</returns>
     [HttpGet("{id}")]
-    [RequiresPermission(permissions: Permission.LOCK_UNLOCK_USERS)]
+    [RequiresPermission(permissions: Permission.UPDATE_PERMISSIONS_GROUPS)]
     public virtual async Task<IActionResult> GetById(string id)
     {
         if (!ObjectId.TryParse(id.ToString(), out _))
@@ -66,7 +66,7 @@ public abstract class AccessControlManagementControllerBase<TService, TDto>(
     /// <param name="dto">The payload for creating new data.</param>
     /// <returns>Created data.</returns>
     [HttpPost]
-    [RequiresPermission(permissions: Permission.LOCK_UNLOCK_USERS)]
+    [RequiresPermission(permissions: Permission.UPDATE_PERMISSIONS_GROUPS)]
     public virtual async Task<IActionResult> Create(TDto dto)
     {
         var basicValidation = await this.Validator.ValidateAsync(dto);
@@ -97,7 +97,7 @@ public abstract class AccessControlManagementControllerBase<TService, TDto>(
     /// <param name="dto">The payload for updating new data.</param>
     /// <returns>Updated data.</returns>
     [HttpPut("{id}")]
-    [RequiresPermission(permissions: Permission.LOCK_UNLOCK_USERS)]
+    [RequiresPermission(permissions: Permission.UPDATE_PERMISSIONS_GROUPS)]
     public virtual async Task<IActionResult> Update(string id, TDto dto)
     {
         var context = new ValidationContext<TDto>(dto)
@@ -136,7 +136,7 @@ public abstract class AccessControlManagementControllerBase<TService, TDto>(
     /// <param name="id">The id used to query the specific data.</param>
     /// <returns>Status204NoContent</returns>
     [HttpDelete("{id}")]
-    [RequiresPermission(permissions: Permission.LOCK_UNLOCK_USERS)]
+    [RequiresPermission(permissions: Permission.UPDATE_PERMISSIONS_GROUPS)]
     public virtual async Task<IActionResult> Delete(string id)
     {
         if (!ObjectId.TryParse(id, out _))

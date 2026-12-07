@@ -1,6 +1,7 @@
 import { notificationsService } from '@/signalr/notifications';
 import { App } from 'vue';
 import { ApplicationService } from './ApplicationService';
+import { ArtifactService } from './ArtifactService';
 import { AuthService } from './AuthService';
 import { BinderService } from './BinderService';
 import { CaseService } from './CaseService';
@@ -23,6 +24,7 @@ export function registerRouter(app: App) {
   const httpService = new HttpService(import.meta.env.BASE_URL);
   const authService = new AuthService(httpService);
   const applicationService = new ApplicationService(httpService);
+  const artifactService = new ArtifactService(httpService);
   const lookupService = new LookupService(httpService);
   const locationService = new LocationService(httpService);
   const filesService = new FilesService(httpService);
@@ -44,6 +46,7 @@ export function registerRouter(app: App) {
   app.provide('httpService', httpService);
   app.provide('authService', authService);
   app.provide('applicationService', applicationService);
+  app.provide('artifactService', artifactService);
   app.provide('lookupService', lookupService);
   app.provide('locationService', locationService);
   app.provide('filesService', filesService);
@@ -67,6 +70,7 @@ export function registerRouter(app: App) {
   };
 }
 
+export * from './ArtifactService';
 export * from './AuthService';
 export * from './BinderService';
 export * from './CaseService';

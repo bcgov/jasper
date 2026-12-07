@@ -89,7 +89,9 @@ describe('createOrderReceivedHandler', () => {
 
     await handler(notification);
 
-    expect(fetchOrders).toHaveBeenCalledWith(orderService);
+    expect(fetchOrders).toHaveBeenCalledWith(orderService, {
+      queueIfLoading: true,
+    });
     expect(showSnackbar).toHaveBeenCalledWith(
       'Received order for file Criminal - 12345-1 with priority class: High',
       'success',

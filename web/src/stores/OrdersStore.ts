@@ -3,41 +3,87 @@ import { Order } from '@/types';
 import { defineStore } from 'pinia';
 import { ref, Ref, watch } from 'vue';
 
+interface FetchOrdersOptions {
+  judgeIdOverride?: number | null;
+  queueIfLoading?: boolean;
+}
+
 export const useOrdersStore = defineStore('orders', () => {
   const orders = ref<Order[]>([]);
   const isLoading = ref(false);
   const lastFetched = ref<Date | null>(null);
   const isInitialized = ref(false);
   const currentJudgeId = ref<number | null>(null);
+  let activeFetch: Promise<Order[] | null | undefined> | null = null;
+  let queuedFetches = Promise.resolve();
 
   const setOrders = (newOrders: Order[]) => {
     orders.value = newOrders;
     lastFetched.value = new Date();
   };
 
-  const fetchOrders = async (
+  const runFetch = (
     orderService: OrderService,
     judgeIdOverride?: number | null
   ) => {
-    if (isLoading.value) {
-      return;
-    }
-
     isLoading.value = true;
 
-    try {
-      const judgeId = judgeIdOverride ?? currentJudgeId.value;
-      const ordersData = await orderService.getOrders(judgeId ?? null);
+    // Start a new fetch operation and track it as the active fetch.
+    const fetchPromise = (async () => {
+      try {
+        const judgeId = judgeIdOverride ?? currentJudgeId.value;
+        const ordersData = await orderService.getOrders(judgeId ?? null);
 
-      setOrders(ordersData ?? []);
-      return ordersData;
-    } catch (error) {
-      console.error('Failed to fetch orders', error);
-      setOrders([]);
-    } finally {
-      isLoading.value = false;
+        setOrders(ordersData ?? []);
+        return ordersData;
+      } catch (error) {
+        console.error('Failed to fetch orders', error);
+        setOrders([]);
+        return [];
+      } finally {
+        isLoading.value = false;
+      }
+    })();
+
+    activeFetch = fetchPromise;
+
+    // Clear the active fetch reference if this fetch is the current active one.
+    const clearActiveFetch = () => {
+      if (activeFetch === fetchPromise) {
+        activeFetch = null;
+      }
+    };
+
+    // Clear the active request reference whether the fetch succeeds or fails.
+    void fetchPromise.then(clearActiveFetch, clearActiveFetch);
+
+    return fetchPromise;
+  };
+
+  const fetchOrders = (
+    orderService: OrderService,
+    { judgeIdOverride, queueIfLoading = false }: FetchOrdersOptions = {}
+  ): Promise<Order[] | null | undefined> => {
+    if (queueIfLoading) {
+      const queuedFetch = queuedFetches.then(async () => {
+        if (activeFetch) {
+          await activeFetch;
+        }
+        return runFetch(orderService, judgeIdOverride);
+      });
+
+      queuedFetches = queuedFetch.then(
+        () => undefined,
+        () => undefined
+      );
+      return queuedFetch;
     }
-    return [];
+
+    if (activeFetch) {
+      return Promise.resolve(undefined);
+    }
+
+    return runFetch(orderService, judgeIdOverride);
   };
 
   const initialize = (
@@ -52,7 +98,9 @@ export const useOrdersStore = defineStore('orders', () => {
       judgeIdSource,
       async (newJudgeId) => {
         currentJudgeId.value = newJudgeId ?? null;
-        await fetchOrders(orderService, currentJudgeId.value);
+        await fetchOrders(orderService, {
+          judgeIdOverride: currentJudgeId.value,
+        });
       },
       { immediate: true }
     );

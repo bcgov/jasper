@@ -47,7 +47,9 @@ describe('createOrderSubmittedHandler', () => {
     await handler(notification);
 
     expect(fetchOrders).toHaveBeenCalledTimes(1);
-    expect(fetchOrders).toHaveBeenCalledWith(orderService);
+    expect(fetchOrders).toHaveBeenCalledWith(orderService, {
+      queueIfLoading: true,
+    });
   });
 
   it('awaits the fetchOrders promise', async () => {

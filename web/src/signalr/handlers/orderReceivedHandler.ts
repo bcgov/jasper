@@ -34,7 +34,9 @@ export const createOrderReceivedHandler = ({
       return;
     }
 
-    const fetchedOrders = await ordersStore.fetchOrders(orderService);
+    const fetchedOrders = await ordersStore.fetchOrders(orderService, {
+      queueIfLoading: true,
+    });
     const candidateOrders = fetchedOrders ?? ordersStore.orders ?? [];
     const order = candidateOrders.find(
       (o) => o.id === notification.payload?.orderId

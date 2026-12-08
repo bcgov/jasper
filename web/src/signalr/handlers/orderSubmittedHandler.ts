@@ -15,6 +15,6 @@ export const createOrderSubmittedHandler = ({
     if (notification.type !== NotificationType.ORDER_SUBMITTED) {
       return;
     }
-    await ordersStore.fetchOrders(orderService);
+    await ordersStore.fetchOrders(orderService, { queueIfLoading: true });
   };
 };

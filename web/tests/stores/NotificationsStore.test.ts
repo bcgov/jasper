@@ -120,7 +120,9 @@ describe('NotificationsStore', () => {
       payload: { orderId: 'order-1' },
     });
 
-    expect(fetchOrdersMock).toHaveBeenCalledWith(orderService);
+    expect(fetchOrdersMock).toHaveBeenCalledWith(orderService, {
+      queueIfLoading: true,
+    });
     expect(showSnackbarMock).toHaveBeenCalledTimes(1);
     expect(showSnackbarMock).toHaveBeenCalledWith(
       'Received order for file Criminal - 12345-1 with priority class: High',

@@ -302,6 +302,44 @@ describe('OrdersStore', () => {
       expect(result).toEqual([]);
       consoleErrorSpy.mockRestore();
     });
+
+    it('queues a non-skippable fetch behind an active fetch', async () => {
+      let resolveInitialFetch: ((orders: Order[]) => void) | undefined;
+      let resolveQueuedFetch: ((orders: Order[]) => void) | undefined;
+      const newestOrders = [mockOrders[1]];
+
+      (mockOrderService.getOrders as ReturnType<typeof vi.fn>)
+        .mockImplementationOnce(
+          () =>
+            new Promise<Order[]>((resolve) => {
+              resolveInitialFetch = resolve;
+            })
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise<Order[]>((resolve) => {
+              resolveQueuedFetch = resolve;
+            })
+        );
+
+      const initialFetch = store.fetchOrders(mockOrderService as OrderService);
+      const queuedFetch = store.fetchOrders(mockOrderService as OrderService, {
+        queueIfLoading: true,
+      });
+
+      expect(mockOrderService.getOrders).toHaveBeenCalledTimes(1);
+
+      resolveInitialFetch?.(mockOrders);
+      await initialFetch;
+      await vi.waitFor(() => {
+        expect(mockOrderService.getOrders).toHaveBeenCalledTimes(2);
+      });
+
+      resolveQueuedFetch?.(newestOrders);
+
+      expect(await queuedFetch).toEqual(newestOrders);
+      expect(store.orders).toEqual(newestOrders);
+    });
   });
 
   describe('reset', () => {

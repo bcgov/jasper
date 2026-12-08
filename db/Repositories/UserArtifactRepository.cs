@@ -1,6 +1,9 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using MongoDB.Bson;
+using MongoDB.Bson.Serialization;
 using MongoDB.Driver;
 using Scv.Db.Contants;
 using Scv.Db.Contexts;
@@ -20,57 +23,75 @@ public class UserArtifactRepository(JasperDbContext context, IMongoDatabase mong
     public async Task<IEnumerable<UserArtifact>> SearchAsync(SearchArtifactsCriteria criteria, string userId)
     {
         var filter = BuildSearchFilter(criteria ?? new SearchArtifactsCriteria(), userId);
+        var collection = _mongoDb.GetCollection<BsonDocument>(CollectionNameConstants.USER_ARTIFACTS);
+        var documents = await collection.Find(filter).ToListAsync();
 
-        return await FindAsync(CollectionNameConstants.USER_ARTIFACTS, filter);
+        return documents.Select(DeserializeArtifact).ToList();
     }
 
-    private static FilterDefinition<UserArtifact> BuildSearchFilter(SearchArtifactsCriteria criteria, string userId)
+    private static FilterDefinition<BsonDocument> BuildSearchFilter(SearchArtifactsCriteria criteria, string userId)
     {
-        var filterBuilder = Builders<UserArtifact>.Filter;
-        var filter = filterBuilder.Eq(a => a.Ent_UserId, userId);
+        var filterBuilder = Builders<BsonDocument>.Filter;
+        var filter = filterBuilder.Eq(nameof(UserArtifact.Ent_UserId), userId);
 
         if (!criteria.IncludeDeleted)
         {
-            filter &= filterBuilder.Eq(a => a.DeletedDate, null);
+            filter &= filterBuilder.Eq(nameof(UserArtifact.DeletedDate), BsonNull.Value);
         }
 
         if (criteria.ArtifactType.HasValue)
         {
-            filter &= filterBuilder.Eq("ArtifactType", criteria.ArtifactType.Value.ToString());
+            filter &= filterBuilder.Eq(nameof(UserArtifact.ArtifactType), criteria.ArtifactType.Value.ToString());
         }
 
         if (criteria.LabelMatches?.Count > 0)
         {
             filter = criteria.LabelMatches.Aggregate(
                 filter,
-                (current, label) => current & filterBuilder.Eq($"Labels.{label.Key}", label.Value));
+                (current, label) => current & filterBuilder.Eq($"{nameof(UserArtifact.Labels)}.{label.Key}", label.Value));
         }
 
         if (criteria.Tags?.Count > 0)
         {
-            filter &= filterBuilder.AnyIn("Tags", criteria.Tags);
+            filter &= filterBuilder.AnyIn<string>(nameof(Note.Tags), criteria.Tags);
         }
 
         if (criteria.CreatedAfter.HasValue)
         {
-            filter &= filterBuilder.Gte(a => a.Ent_Dtm, criteria.CreatedAfter.Value);
+            filter &= filterBuilder.Gte(nameof(UserArtifact.Ent_Dtm), criteria.CreatedAfter.Value);
         }
 
         if (criteria.CreatedBefore.HasValue)
         {
-            filter &= filterBuilder.Lte(a => a.Ent_Dtm, criteria.CreatedBefore.Value);
+            filter &= filterBuilder.Lte(nameof(UserArtifact.Ent_Dtm), criteria.CreatedBefore.Value);
         }
 
         if (criteria.UpdatedAfter.HasValue)
         {
-            filter &= filterBuilder.Gte(a => a.Upd_Dtm, criteria.UpdatedAfter.Value);
+            filter &= filterBuilder.Gte(nameof(UserArtifact.Upd_Dtm), criteria.UpdatedAfter.Value);
         }
 
         if (criteria.UpdatedBefore.HasValue)
         {
-            filter &= filterBuilder.Lte(a => a.Upd_Dtm, criteria.UpdatedBefore.Value);
+            filter &= filterBuilder.Lte(nameof(UserArtifact.Upd_Dtm), criteria.UpdatedBefore.Value);
         }
 
         return filter;
+    }
+
+    private static UserArtifact DeserializeArtifact(BsonDocument document)
+    {
+        if (!document.TryGetValue(nameof(UserArtifact.ArtifactType), out var value) || !value.IsString)
+        {
+            throw new FormatException($"User artifact '{document.GetValue("_id", "unknown")}' has no valid artifact type.");
+        }
+
+        return value.AsString switch
+        {
+            nameof(ArtifactType.Note) => BsonSerializer.Deserialize<Note>(document),
+            nameof(ArtifactType.Annotation) => BsonSerializer.Deserialize<Annotation>(document),
+            _ => throw new FormatException(
+                $"User artifact '{document.GetValue("_id", "unknown")}' has unsupported artifact type '{value.AsString}'.")
+        };
     }
 }

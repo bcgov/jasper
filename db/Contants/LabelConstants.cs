@@ -16,4 +16,5 @@ public static class LabelConstants
     public const string DOCUMENT_ID = "documentId";
     public const string DIVISION = "division";
     public const string IMAGE_ID = "imageId";
+    public const string ORDER_ID = "orderId";
 }

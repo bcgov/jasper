@@ -8,5 +8,5 @@ namespace Scv.Api.Services;
 public interface IUserArtifactService : ICrudService<UserArtifactDto>
 {
     Task<UserArtifactDto> GetByIdAsync(string id, bool includeDeleted = false);
-    Task<OperationResult<IEnumerable<UserArtifactDto>>> SearchAsync(SearchArtifactsCriteria criteria = null);
+    Task<OperationResult<IEnumerable<UserArtifactDto>>> SearchAsync(SearchArtifactsCriteria criteria);
 }

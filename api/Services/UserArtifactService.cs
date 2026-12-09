@@ -241,12 +241,12 @@ public class UserArtifactService(
         }
     }
 
-    public async Task<OperationResult<IEnumerable<UserArtifactDto>>> SearchAsync(SearchArtifactsCriteria criteria = null)
+    public async Task<OperationResult<IEnumerable<UserArtifactDto>>> SearchAsync(SearchArtifactsCriteria criteria)
     {
-        criteria ??= new SearchArtifactsCriteria();
-
         try
         {
+            ArgumentNullException.ThrowIfNull(criteria);
+
             var entities = await this.Repo.SearchAsync(criteria, this.GetCurrentUserId());
 
             var dtos = entities.Select(e => this.Mapper.Map<UserArtifact, UserArtifactDto>(e));

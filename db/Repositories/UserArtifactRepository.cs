@@ -22,6 +22,8 @@ public class UserArtifactRepository(JasperDbContext context, IMongoDatabase mong
 {
     public async Task<IEnumerable<UserArtifact>> SearchAsync(SearchArtifactsCriteria criteria, string userId)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(userId);
+
         var filter = BuildSearchFilter(criteria ?? new SearchArtifactsCriteria(), userId);
         var collection = _mongoDb.GetCollection<BsonDocument>(CollectionNameConstants.USER_ARTIFACTS);
         var documents = await collection.Find(filter).ToListAsync();

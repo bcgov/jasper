@@ -26,6 +26,8 @@ public class ArtifactsController(
     private readonly IValidator<SearchArtifactsCriteria> _searchCriteriaValidator = searchCriteriaValidator;
 
     [HttpPost]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status201Created)]
     public async Task<IActionResult> Create(UserArtifactDto dto)
     {
         if (dto == null)
@@ -55,6 +57,9 @@ public class ArtifactsController(
     }
 
     [HttpGet("{id}")]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
     public async Task<IActionResult> GetById([ObjectId] string id, [FromQuery] bool includeDeleted = false)
     {
         var dto = await _artifactService.GetByIdAsync(id, includeDeleted);
@@ -67,6 +72,10 @@ public class ArtifactsController(
     }
 
     [HttpPut("{id}")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<IActionResult> Update([ObjectId] string id, UserArtifactDto dto)
     {
         if (dto == null)
@@ -98,12 +107,17 @@ public class ArtifactsController(
     }
 
     [HttpDelete("{id}")]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> Delete([ObjectId] string id)
     {
         var result = await _artifactService.DeleteAsync(id);
         if (!result.Succeeded)
         {
-            return BadRequest(new { error = result.Errors });
+            return result.Errors.Any(e => e.Contains("not found"))
+                ? NotFound(new { error = result.Errors })
+                : BadRequest(new { error = result.Errors });
         }
 
         return NoContent();
@@ -111,6 +125,9 @@ public class ArtifactsController(
 
     [HttpPost]
     [Route("search")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<IActionResult> Search(SearchArtifactsCriteria criteria)
     {
         if (criteria == null)

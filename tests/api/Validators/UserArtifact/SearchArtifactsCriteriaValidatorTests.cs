@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using FluentValidation.TestHelper;
 using Scv.Api.Validators.UserArtifact;
+using Scv.Db.Contants;
 using Scv.Models.UserArtifacts;
 using Xunit;
 
@@ -13,7 +14,7 @@ public class SearchArtifactsCriteriaValidatorTests
     private static SearchArtifactsCriteria GetMockCriteria() => new()
     {
         ArtifactType = ArtifactType.Note,
-        LabelMatches = new Dictionary<string, string> { ["caseId"] = "123" }
+        LabelMatches = new Dictionary<string, string> { [LabelConstants.PHYSICAL_FILE_ID] = "123" }
     };
 
     [Theory]
@@ -51,6 +52,23 @@ public class SearchArtifactsCriteriaValidatorTests
 
         result.ShouldHaveValidationErrorFor(x => x.ArtifactType)
             .WithErrorMessage("ArtifactType must be either Note or Annotation.");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("a.b")]
+    [InlineData("$where")]
+    [InlineData("unknownKey")]
+    public void Validate_WhenLabelKeyIsInvalid_ShouldHaveError(string key)
+    {
+        var criteria = GetMockCriteria();
+        criteria.LabelMatches = new Dictionary<string, string> { [key] = "value" };
+
+        var result = _validator.TestValidate(criteria);
+
+        result.ShouldHaveValidationErrorFor(x => x.LabelMatches)
+            .WithErrorMessage("LabelMatches contains unsupported label keys.");
     }
 
     [Theory]

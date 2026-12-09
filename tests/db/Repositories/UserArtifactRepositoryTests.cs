@@ -117,6 +117,27 @@ public class UserArtifactRepositoryTests
         filter.ElementCount.Should().Be(2);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("a.b")]
+    [InlineData("$where")]
+    [InlineData("unknownKey")]
+    public async Task SearchAsync_InvalidLabelKey_ThrowsAndDoesNotQuery(string key)
+    {
+        var criteria = new SearchArtifactsCriteria
+        {
+            LabelMatches = new Dictionary<string, string> { [key] = "value" }
+        };
+
+        var act = () => _repository.SearchAsync(criteria, UserId);
+
+        await act.Should().ThrowAsync<ArgumentException>();
+        _collection.Verify(c => c.FindAsync(
+            It.IsAny<FilterDefinition<BsonDocument>>(),
+            It.IsAny<FindOptions<BsonDocument, BsonDocument>>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     [Fact]
     public async Task SearchAsync_IncludeDeleted_DoesNotFilterOnDeletedDate()
     {
@@ -159,7 +180,7 @@ public class UserArtifactRepositoryTests
         {
             LabelMatches = new Dictionary<string, string>
             {
-                ["caseId"] = "123",
+                [LabelConstants.JUDGE_ID] = "123",
                 [LabelConstants.PHYSICAL_FILE_ID] = "456"
             }
         };
@@ -167,7 +188,7 @@ public class UserArtifactRepositoryTests
         await _repository.SearchAsync(criteria, UserId);
 
         var filter = RenderedFilter();
-        filter[$"{nameof(UserArtifact.Labels)}.caseId"].AsString.Should().Be("123");
+        filter[$"{nameof(UserArtifact.Labels)}.{LabelConstants.JUDGE_ID}"].AsString.Should().Be("123");
         filter[$"{nameof(UserArtifact.Labels)}.{LabelConstants.PHYSICAL_FILE_ID}"].AsString.Should().Be("456");
     }
 

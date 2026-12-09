@@ -48,9 +48,14 @@ public class UserArtifactRepository(JasperDbContext context, IMongoDatabase mong
 
         if (criteria.LabelMatches?.Count > 0)
         {
-            filter = criteria.LabelMatches.Aggregate(
-                filter,
-                (current, label) => current & filterBuilder.Eq($"{nameof(UserArtifact.Labels)}.{label.Key}", label.Value));
+            foreach (var (key, value) in criteria.LabelMatches)
+            {
+                // The field path is taken from the known keys, never from the request.
+                var knownKey = LabelConstants.AllKeys.FirstOrDefault(k => k == key)
+                    ?? throw new ArgumentException("Unsupported label key.", nameof(criteria));
+
+                filter &= filterBuilder.Eq($"{nameof(UserArtifact.Labels)}.{knownKey}", value);
+            }
         }
 
         if (criteria.Tags?.Count > 0)

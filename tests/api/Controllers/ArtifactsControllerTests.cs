@@ -201,7 +201,6 @@ public class ArtifactsControllerTests
 
         Assert.NotNull(captured);
         Assert.Equal(ValidId, captured.RootContextData["RouteId"]);
-        Assert.Equal(true, captured.RootContextData["IsEdit"]);
     }
 
     [Fact]

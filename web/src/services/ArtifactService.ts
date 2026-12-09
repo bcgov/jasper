@@ -31,7 +31,7 @@ export class ArtifactService extends ServiceBase {
   ): Promise<TArtifact> {
     return this.httpService.put<TArtifact>(
       `${this.baseUrl}/${encodeURIComponent(id)}`,
-      artifact
+      { ...artifact, id }
     );
   }
 
@@ -41,9 +41,7 @@ export class ArtifactService extends ServiceBase {
     );
   }
 
-  searchArtifacts(
-    criteria: SearchArtifactsCriteria = {}
-  ): Promise<UserArtifact[]> {
+  searchArtifacts(criteria: SearchArtifactsCriteria): Promise<UserArtifact[]> {
     return this.httpService.post<UserArtifact[]>(
       `${this.baseUrl}/search`,
       criteria

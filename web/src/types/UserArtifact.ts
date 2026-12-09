@@ -33,8 +33,8 @@ export interface AnnotationArtifact extends UserArtifactBase {
 export type UserArtifact = NoteArtifact | AnnotationArtifact;
 
 export interface SearchArtifactsCriteria {
-  artifactType?: ArtifactType;
-  labelMatches?: Record<string, string>;
+  artifactType: ArtifactType;
+  labelMatches: Record<string, string>;
   tags?: string[];
   createdAfter?: string;
   createdBefore?: string;

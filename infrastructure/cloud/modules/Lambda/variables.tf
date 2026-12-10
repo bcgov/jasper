@@ -23,6 +23,11 @@ variable "lambda_role_arn" {
   type        = string
 }
 
+variable "kms_key_arn" {
+  description = "KMS Key ARN for Lambda log groups"
+  type        = string
+}
+
 # variable "functions" {
 #   description = "Lambda functions config"
 #   type = map(object({

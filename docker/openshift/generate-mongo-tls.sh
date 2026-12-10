@@ -197,7 +197,7 @@ cat > "$SERVER_EXT" <<EOF
 subjectAltName = ${CERT_SUBJECT_ALT_NAME}
 basicConstraints = critical,CA:FALSE
 keyUsage = critical,digitalSignature,keyEncipherment
-extendedKeyUsage = serverAuth
+extendedKeyUsage = serverAuth, clientAuth
 subjectKeyIdentifier = hash
 authorityKeyIdentifier = keyid,issuer
 EOF

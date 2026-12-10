@@ -28,6 +28,34 @@ describe('ArtifactService', () => {
     service = new TestableArtifactService();
   });
 
+  describe('updateArtifact', () => {
+    it('encodes the supplied ID in the URL and uses it in the request body', async () => {
+      const artifact: NoteArtifact = {
+        id: 'different-id',
+        artifactType: ArtifactType.NOTE,
+        labels: { physicalFileId: '123' },
+        content: 'updated note',
+        tags: ['important'],
+      };
+      const id = 'file/with spaces?';
+      (mockHttpService.put as Mock).mockResolvedValueOnce(artifact);
+
+      await service.updateArtifact(id, artifact);
+
+      expect(mockHttpService.put).toHaveBeenCalledTimes(1);
+      expect(mockHttpService.put).toHaveBeenCalledWith(
+        'api/artifacts/file%2Fwith%20spaces%3F',
+        {
+          id: 'file/with spaces?',
+          artifactType: ArtifactType.NOTE,
+          labels: { physicalFileId: '123' },
+          content: 'updated note',
+          tags: ['important'],
+        }
+      );
+    });
+  });
+
   describe('searchArtifacts', () => {
     const criteria: SearchArtifactsCriteria = {
       artifactType: ArtifactType.NOTE,

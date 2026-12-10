@@ -1,8 +1,16 @@
 import { OrderService, UserService } from '@/services';
-import { useCommonStore, useSnackbarStore } from '@/stores';
+import {
+  useCommonStore,
+  useCourtFileSearchStore,
+  useSnackbarStore,
+} from '@/stores';
 import { StoreDocument } from '@/stores/PDFViewerStore';
 import { Order, OrderReview } from '@/types';
-import { OrderCourtLisTypeEnum, OrderReviewStatus } from '@/types/common';
+import {
+  KeyValueInfo,
+  OrderCourtLisTypeEnum,
+  OrderReviewStatus,
+} from '@/types/common';
 import { viewOrderSupportingDocuments } from '@/utils/orderDetails';
 import {
   mdiAlphaIBoxOutline,
@@ -18,6 +26,7 @@ import { PDFViewerToolbarContext } from './PDFViewerTypes';
 export class OrderPDFStrategy extends FilePDFStrategy {
   private readonly snackBarStore = useSnackbarStore();
   private readonly commonStore = useCommonStore();
+  private readonly courtFileSearchStore = useCourtFileSearchStore();
   private readonly orderService: OrderService;
   private readonly userService: UserService;
   private readonly orderId: string | null;
@@ -224,12 +233,22 @@ export class OrderPDFStrategy extends FilePDFStrategy {
           return;
         }
 
-        window.open(
-          `${
-            informationContext.isCriminal ? 'criminal-file/' : 'civil-file/'
-          }${informationContext.physicalFileId}`,
-          'relatedCaseInfo'
-        );
+        const files: KeyValueInfo[] = [
+          {
+            key: informationContext.physicalFileId,
+            value: '', // Intentionally left blank as the file number is resolved automatically
+          },
+        ];
+
+        const caseDetailUrl = `/${informationContext.isCriminal ? 'criminal-file' : 'civil-file'}/${informationContext.physicalFileId}`;
+
+        this.courtFileSearchStore.addFilesForViewing({
+          searchCriteria: {},
+          searchResults: [],
+          files,
+        });
+
+        window.open(caseDetailUrl, '_blank');
       },
     });
 

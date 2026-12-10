@@ -3,6 +3,7 @@ import { OrderPDFStrategy } from '@/components/documents/strategies/OrderPDFStra
 import { PDFViewerToolbarContext } from '@/components/documents/strategies/PDFViewerTypes';
 import {
   useCommonStore,
+  useCourtFileSearchStore,
   useOrdersStore,
   usePDFViewerStore,
   useSnackbarStore,
@@ -21,6 +22,7 @@ vi.mock('@/stores', () => ({
   usePDFViewerStore: vi.fn(),
   useSnackbarStore: vi.fn(),
   useCommonStore: vi.fn(),
+  useCourtFileSearchStore: vi.fn(),
   useOrdersStore: vi.fn(),
 }));
 vi.mock('@/utils/orderDetails', () => ({
@@ -37,6 +39,8 @@ vi.mock('vue', async (importOriginal) => {
 const mockedUsePDFViewerStore = usePDFViewerStore as unknown as Mock;
 const mockedUseSnackbarStore = useSnackbarStore as unknown as Mock;
 const mockedUseCommonStore = useCommonStore as unknown as Mock;
+const mockedUseCourtFileSearchStore =
+  useCourtFileSearchStore as unknown as Mock;
 const mockedUseOrdersStore = useOrdersStore as unknown as Mock;
 const mockedInject = inject as unknown as Mock;
 const mockedViewOrderSupportingDocuments =
@@ -127,6 +131,10 @@ const mockCommonStore = {
   loggedInUserInfo: { judgeId: 11 },
 };
 
+const mockCourtFileSearchStore = {
+  addFilesForViewing: vi.fn(),
+};
+
 const mockOrdersStore = {
   orders: [createMockOrder('123')],
 };
@@ -207,6 +215,7 @@ describe('OrderPDFStrategy', () => {
     mockedUsePDFViewerStore.mockReturnValue(mockPDFViewerStore);
     mockedUseSnackbarStore.mockReturnValue(mockSnackbarStore);
     mockedUseCommonStore.mockReturnValue(mockCommonStore);
+    mockedUseCourtFileSearchStore.mockReturnValue(mockCourtFileSearchStore);
     mockedUseOrdersStore.mockReturnValue(mockOrdersStore);
     mockCommonStore.userInfo = {
       judgeId: 11,
@@ -238,6 +247,7 @@ describe('OrderPDFStrategy', () => {
     mockUserService.getSignature.mockReset();
     mockUserService.getInitials.mockReset();
     mockSnackbarStore.showSnackbar.mockClear();
+    mockCourtFileSearchStore.addFilesForViewing.mockClear();
     mockedViewOrderSupportingDocuments.mockClear();
   });
 
@@ -674,10 +684,12 @@ describe('OrderPDFStrategy', () => {
       expect(context.resolveInformationContext).toHaveBeenCalledWith(
         context.rawData
       );
-      expect(openSpy).toHaveBeenCalledWith(
-        'civil-file/PF-1',
-        'relatedCaseInfo'
-      );
+      expect(mockCourtFileSearchStore.addFilesForViewing).toHaveBeenCalledWith({
+        searchCriteria: {},
+        searchResults: [],
+        files: [{ key: 'PF-1', value: '' }],
+      });
+      expect(openSpy).toHaveBeenCalledWith('/civil-file/PF-1', '_blank');
 
       openSpy.mockRestore();
     });
@@ -698,10 +710,12 @@ describe('OrderPDFStrategy', () => {
 
       (item as unknown as { onPress: () => void }).onPress();
 
-      expect(openSpy).toHaveBeenCalledWith(
-        'criminal-file/PF-2',
-        'relatedCaseInfo'
-      );
+      expect(mockCourtFileSearchStore.addFilesForViewing).toHaveBeenCalledWith({
+        searchCriteria: {},
+        searchResults: [],
+        files: [{ key: 'PF-2', value: '' }],
+      });
+      expect(openSpy).toHaveBeenCalledWith('/criminal-file/PF-2', '_blank');
 
       openSpy.mockRestore();
     });
@@ -721,6 +735,9 @@ describe('OrderPDFStrategy', () => {
       (item as unknown as { onPress: () => void }).onPress();
 
       expect(openSpy).not.toHaveBeenCalled();
+      expect(
+        mockCourtFileSearchStore.addFilesForViewing
+      ).not.toHaveBeenCalled();
       expect(warnSpy).toHaveBeenCalledWith(
         'Unable to resolve PDF viewer information context.'
       );

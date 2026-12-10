@@ -2,8 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.EntityFrameworkCore;
 using MongoDB.Bson;
-using MongoDB.Bson.Serialization;
 using MongoDB.Driver;
 using Scv.Db.Contants;
 using Scv.Db.Contexts;
@@ -26,9 +26,24 @@ public class UserArtifactRepository(JasperDbContext context, IMongoDatabase mong
 
         var filter = BuildSearchFilter(criteria ?? new SearchArtifactsCriteria(), userId);
         var collection = _mongoDb.GetCollection<BsonDocument>(CollectionNameConstants.USER_ARTIFACTS);
-        var documents = await collection.Find(filter).ToListAsync();
 
-        return documents.Select(DeserializeArtifact).ToList();
+        // The native driver is only used to match ids (EF Core can't translate Labels dictionary lookups);
+        // EF Core materializes the entities so concrete type resolution stays in one place.
+        var idDocuments = await collection
+            .Find(filter)
+            .Project(Builders<BsonDocument>.Projection.Include("_id"))
+            .ToListAsync();
+        var matchingIds = idDocuments.Select(d => d["_id"].ToString()).ToList();
+
+        if (matchingIds.Count == 0)
+        {
+            return [];
+        }
+
+        return await _dbSet
+            .AsNoTracking()
+            .Where(a => matchingIds.Contains(a.Id) && a.Ent_UserId == userId)
+            .ToListAsync();
     }
 
     private static FilterDefinition<BsonDocument> BuildSearchFilter(SearchArtifactsCriteria criteria, string userId)
@@ -84,21 +99,5 @@ public class UserArtifactRepository(JasperDbContext context, IMongoDatabase mong
         }
 
         return filter;
-    }
-
-    private static UserArtifact DeserializeArtifact(BsonDocument document)
-    {
-        if (!document.TryGetValue(nameof(UserArtifact.ArtifactType), out var value) || !value.IsString)
-        {
-            throw new FormatException($"User artifact '{document.GetValue("_id", "unknown")}' has no valid artifact type.");
-        }
-
-        return value.AsString switch
-        {
-            nameof(ArtifactType.Note) => BsonSerializer.Deserialize<Note>(document),
-            nameof(ArtifactType.Annotation) => BsonSerializer.Deserialize<Annotation>(document),
-            _ => throw new FormatException(
-                $"User artifact '{document.GetValue("_id", "unknown")}' has unsupported artifact type '{value.AsString}'.")
-        };
     }
 }

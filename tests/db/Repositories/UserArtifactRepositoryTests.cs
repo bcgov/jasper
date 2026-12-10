@@ -24,6 +24,7 @@ public class UserArtifactRepositoryTests
 
     private readonly Mock<IMongoDatabase> _database = new();
     private readonly Mock<IMongoCollection<BsonDocument>> _collection = new();
+    private readonly UserArtifactTestDbContext _context;
     private readonly UserArtifactRepository _repository;
     private FilterDefinition<BsonDocument> _capturedFilter;
 
@@ -36,8 +37,8 @@ public class UserArtifactRepositoryTests
         var options = new DbContextOptionsBuilder<JasperDbContext>()
             .UseInMemoryDatabase($"user-artifact-repo-{Guid.NewGuid():N}")
             .Options;
-        var context = new UserArtifactTestDbContext(options);
-        _repository = new UserArtifactRepository(context, _database.Object);
+        _context = new UserArtifactTestDbContext(options);
+        _repository = new UserArtifactRepository(_context, _database.Object);
     }
 
     private void SetupFind(params BsonDocument[] documents)
@@ -63,28 +64,34 @@ public class UserArtifactRepositoryTests
             BsonSerializer.SerializerRegistry.GetSerializer<BsonDocument>(),
             BsonSerializer.SerializerRegistry));
 
-    private static BsonDocument CreateNoteDocument(string id = null) => new()
+    private const string NoteId = "507f1f77bcf86cd799439011";
+    private const string AnnotationId = "507f1f77bcf86cd799439012";
+
+    private static BsonDocument IdDocument(string id) => new("_id", ObjectId.Parse(id));
+
+    private async Task SeedAsync(params UserArtifact[] artifacts)
     {
-        { "_id", ObjectId.Parse(id ?? "507f1f77bcf86cd799439011") },
-        { nameof(UserArtifact.ArtifactType), "Note" },
-        { nameof(UserArtifact.Ent_UserId), UserId },
-        { nameof(UserArtifact.Ent_Dtm), new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc) },
-        { nameof(UserArtifact.Upd_Dtm), new DateTime(2025, 1, 2, 0, 0, 0, DateTimeKind.Utc) },
-        { nameof(UserArtifact.Labels), new BsonDocument("caseId", "123") },
-        { nameof(Note.Content), "content" },
-        { nameof(Note.Tags), new BsonArray(new[] { "tag" }) }
+        _context.Set<UserArtifact>().AddRange(artifacts);
+        await _context.SaveChangesAsync();
+    }
+
+    private static Note CreateNote(string id = NoteId, string userId = UserId) => new()
+    {
+        Id = id,
+        ArtifactType = ArtifactType.Note,
+        Ent_UserId = userId,
+        Content = "content",
+        Tags = ["tag"]
     };
 
-    private static BsonDocument CreateAnnotationDocument() => new()
+    private static Annotation CreateAnnotation() => new()
     {
-        { "_id", ObjectId.Parse("507f1f77bcf86cd799439012") },
-        { nameof(UserArtifact.ArtifactType), "Annotation" },
-        { nameof(UserArtifact.Ent_UserId), UserId },
-        { nameof(UserArtifact.Ent_Dtm), new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc) },
-        { nameof(UserArtifact.Upd_Dtm), new DateTime(2025, 1, 2, 0, 0, 0, DateTimeKind.Utc) },
-        { nameof(Annotation.DocumentId), "doc-1" },
-        { nameof(Annotation.DocumentHash), "hash-1" },
-        { nameof(Annotation.AnnotationData), "{}" }
+        Id = AnnotationId,
+        ArtifactType = ArtifactType.Annotation,
+        Ent_UserId = UserId,
+        DocumentId = "doc-1",
+        DocumentHash = "hash-1",
+        AnnotationData = "{}"
     };
 
     #region Filter
@@ -253,12 +260,13 @@ public class UserArtifactRepositoryTests
 
     #endregion
 
-    #region Deserialization
+    #region Materialization
 
     [Fact]
     public async Task SearchAsync_NoDocuments_ReturnsEmpty()
     {
         SetupFind();
+        await SeedAsync(CreateNote());
 
         var result = await _repository.SearchAsync(new SearchArtifactsCriteria(), UserId);
 
@@ -266,60 +274,68 @@ public class UserArtifactRepositoryTests
     }
 
     [Fact]
-    public async Task SearchAsync_DeserializesDocumentsToConcreteTypes()
+    public async Task SearchAsync_ProjectsOnlyIds()
     {
-        SetupFind(CreateNoteDocument(), CreateAnnotationDocument());
+        SetupFind();
+        FindOptions<BsonDocument, BsonDocument> captured = null;
+        _collection
+            .Setup(c => c.FindAsync(
+                It.IsAny<FilterDefinition<BsonDocument>>(),
+                It.IsAny<FindOptions<BsonDocument, BsonDocument>>(),
+                It.IsAny<CancellationToken>()))
+            .Callback<FilterDefinition<BsonDocument>, FindOptions<BsonDocument, BsonDocument>, CancellationToken>(
+                (_, options, _) => captured = options)
+            .ReturnsAsync(Mock.Of<IAsyncCursor<BsonDocument>>());
+
+        await _repository.SearchAsync(new SearchArtifactsCriteria(), UserId);
+
+        captured.Should().NotBeNull();
+        var projection = captured.Projection.Render(new RenderArgs<BsonDocument>(
+            BsonSerializer.SerializerRegistry.GetSerializer<BsonDocument>(),
+            BsonSerializer.SerializerRegistry)).Document;
+        projection.ElementCount.Should().Be(1);
+        projection.Contains("_id").Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task SearchAsync_MaterializesMatchingIdsAsConcreteTypes()
+    {
+        SetupFind(IdDocument(NoteId), IdDocument(AnnotationId));
+        await SeedAsync(CreateNote(), CreateAnnotation());
 
         var result = (await _repository.SearchAsync(new SearchArtifactsCriteria(), UserId)).ToList();
 
         result.Should().HaveCount(2);
-        var note = result[0].Should().BeOfType<Note>().Subject;
-        note.Id.Should().Be("507f1f77bcf86cd799439011");
+        var note = result.Single(a => a.Id == NoteId).Should().BeOfType<Note>().Subject;
         note.ArtifactType.Should().Be(ArtifactType.Note);
-        note.Ent_UserId.Should().Be(UserId);
         note.Content.Should().Be("content");
         note.Tags.Should().Equal("tag");
-        note.Labels.Should().Contain("caseId", "123");
-        var annotation = result[1].Should().BeOfType<Annotation>().Subject;
+        var annotation = result.Single(a => a.Id == AnnotationId).Should().BeOfType<Annotation>().Subject;
         annotation.ArtifactType.Should().Be(ArtifactType.Annotation);
         annotation.DocumentId.Should().Be("doc-1");
         annotation.DocumentHash.Should().Be("hash-1");
     }
 
     [Fact]
-    public async Task SearchAsync_MissingArtifactType_ThrowsFormatException()
+    public async Task SearchAsync_ExcludesArtifactsNotMatchedByMongo()
     {
-        var document = CreateNoteDocument();
-        document.Remove(nameof(UserArtifact.ArtifactType));
-        SetupFind(document);
+        SetupFind(IdDocument(NoteId));
+        await SeedAsync(CreateNote(), CreateAnnotation());
 
-        var act = () => _repository.SearchAsync(new SearchArtifactsCriteria(), UserId);
+        var result = await _repository.SearchAsync(new SearchArtifactsCriteria(), UserId);
 
-        await act.Should().ThrowAsync<FormatException>().WithMessage("*has no valid artifact type*");
+        result.Should().ContainSingle().Which.Id.Should().Be(NoteId);
     }
 
     [Fact]
-    public async Task SearchAsync_NonStringArtifactType_ThrowsFormatException()
+    public async Task SearchAsync_DoesNotReturnOtherUsersArtifacts()
     {
-        var document = CreateNoteDocument();
-        document[nameof(UserArtifact.ArtifactType)] = 1;
-        SetupFind(document);
+        SetupFind(IdDocument(NoteId));
+        await SeedAsync(CreateNote(userId: "other-user"));
 
-        var act = () => _repository.SearchAsync(new SearchArtifactsCriteria(), UserId);
+        var result = await _repository.SearchAsync(new SearchArtifactsCriteria(), UserId);
 
-        await act.Should().ThrowAsync<FormatException>().WithMessage("*has no valid artifact type*");
-    }
-
-    [Fact]
-    public async Task SearchAsync_UnsupportedArtifactType_ThrowsFormatException()
-    {
-        var document = CreateNoteDocument();
-        document[nameof(UserArtifact.ArtifactType)] = "Bookmark";
-        SetupFind(document);
-
-        var act = () => _repository.SearchAsync(new SearchArtifactsCriteria(), UserId);
-
-        await act.Should().ThrowAsync<FormatException>().WithMessage("*unsupported artifact type 'Bookmark'*");
+        result.Should().BeEmpty();
     }
 
     #endregion

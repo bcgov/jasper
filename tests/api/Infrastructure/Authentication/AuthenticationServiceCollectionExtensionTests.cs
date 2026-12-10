@@ -63,7 +63,16 @@ public class AuthenticationServiceCollectionExtensionTests
         var user = new UserDto { Id = UserId, NativeGuid = NativeGuid, IsActive = true, RoleIds = ["old-role"], GroupIds = ["old-group"] };
         var persisted = outcome == PcssSyncOutcome.NoAccess
             ? new UserDto { Id = UserId, NativeGuid = NativeGuid, IsPendingRegistration = false }
-            : new UserDto { Id = UserId, NativeGuid = NativeGuid, IsActive = true, Roles = ["Verified role"], GroupIds = ["verified-group"], JudgeId = 456 };
+            : new UserDto
+            {
+                Id = UserId,
+                NativeGuid = NativeGuid,
+                IsActive = true,
+                Roles = ["Verified role"],
+                GroupIds = ["verified-group"],
+                Groups = ["Verified group"],
+                JudgeId = 456
+            };
         _userService.Setup(s => s.GetForPcssSyncAsync(NativeGuid, Email)).ReturnsAsync(user);
         _userService.Setup(s => s.GetByIdWithPermissionsAsync(UserId)).ReturnsAsync(persisted);
         _userService.Setup(s => s.UpdateFromPcssAsync(user)).ReturnsAsync(OperationResult.Success());
@@ -119,7 +128,8 @@ public class AuthenticationServiceCollectionExtensionTests
             NativeGuid = NativeGuid,
             IsActive = true,
             Roles = ["Judge"],
-            GroupIds = ["judiciary"]
+            GroupIds = ["judiciary"],
+            Groups = ["Judiciary"]
         };
         _userService.Setup(s => s.GetForPcssSyncAsync(NativeGuid, Email)).ReturnsAsync(user);
         _userService.Setup(s => s.GetByIdWithPermissionsAsync(UserId)).ReturnsAsync(persisted);
@@ -189,6 +199,7 @@ public class AuthenticationServiceCollectionExtensionTests
             IsPendingRegistration = true,
             JudgeId = 456,
             GroupIds = ["judiciary"],
+            Groups = ["Judiciary"],
             RoleIds = ["judge"],
             Roles = ["Judge"],
             Permissions = ["Read"]
@@ -254,16 +265,17 @@ public class AuthenticationServiceCollectionExtensionTests
     }
 
     [Theory]
-    [InlineData(true, true, 456, "456")]
-    [InlineData(true, true, null, "123")]
-    [InlineData(true, true, 0, "123")]
-    [InlineData(true, true, -1, "123")]
-    [InlineData(false, true, 456, null)]
-    [InlineData(false, true, null, null)]
-    [InlineData(true, false, 456, null)]
-    [InlineData(true, false, null, null)]
+    [InlineData(true, true, true, 456, "456")]
+    [InlineData(true, true, true, null, "123")]
+    [InlineData(true, true, true, 0, "123")]
+    [InlineData(true, true, true, -1, "123")]
+    [InlineData(false, true, true, 456, null)]
+    [InlineData(false, true, true, null, null)]
+    [InlineData(true, true, false, 456, null)]
+    [InlineData(true, true, false, null, null)]
+    [InlineData(true, false, true, 456, null)]
     public async Task TokenValidated_UsesOnlyPersistedEligibilityAndClaimsAfterPcssFailure(
-        bool isActive, bool hasRoles, int? judgeId, string expectedJudgeClaim)
+        bool isActive, bool hasGroups, bool hasRoles, int? judgeId, string expectedJudgeClaim)
     {
         var user = new UserDto { Id = UserId, NativeGuid = NativeGuid };
         var persisted = new UserDto
@@ -274,6 +286,7 @@ public class AuthenticationServiceCollectionExtensionTests
             IsPendingRegistration = true,
             JudgeId = judgeId,
             GroupIds = ["stored-group"],
+            Groups = hasGroups ? ["Stored group"] : [],
             RoleIds = ["stored-role"],
             Roles = hasRoles ? ["Stored role"] : [],
             Permissions = ["Stored permission"]
@@ -890,8 +903,16 @@ public class AuthenticationServiceCollectionExtensionTests
         {
             var storedUser = isNewUser ? null : new UserDto
             {
-                Id = UserId, NativeGuid = ProvjudGuid, FirstName = "Stored first", LastName = "Stored last",
-                Email = "stored@example.test", IsActive = true, Roles = ["Stored role"], Permissions = ["stored-permission"]
+                Id = UserId,
+                NativeGuid = ProvjudGuid,
+                FirstName = "Stored first",
+                LastName = "Stored last",
+                Email = "stored@example.test",
+                IsActive = true,
+                GroupIds = ["stored-group"],
+                Groups = ["Stored group"],
+                Roles = ["Stored role"],
+                Permissions = ["stored-permission"]
             };
             Users.Setup(users => users.GetForPcssSyncAsync(ProvjudGuid, "keycloak@example.test")).ReturnsAsync(storedUser);
             Users.Setup(users => users.AddAsync(It.IsAny<UserDto>())).ReturnsAsync((UserDto user) => Save(user));
@@ -965,7 +986,8 @@ public class AuthenticationServiceCollectionExtensionTests
 
         public static PcssUser LiveUser() => new()
         {
-            GUID = ProvjudGuid, UserId = PcssUserId,
+            GUID = ProvjudGuid,
+            UserId = PcssUserId,
             Roles = [new EffectiveRoleItem { Name = LiveRole, EffectiveDate = "2000-01-01" }]
         };
 

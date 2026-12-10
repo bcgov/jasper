@@ -118,24 +118,23 @@ public class UsersController(
             return BadRequest("Invalid user. Please contact the JASPER admin.");
         }
 
-        var userWithRoles = await Service.GetByIdWithPermissionsAsync(userId);
-        if (userWithRoles == null)
+        var currentUser = await Service.GetByIdWithPermissionsAsync(userId);
+        if (currentUser == null)
         {
             return NotFound();
         }
 
-        var hasRoles = userWithRoles.Roles?.Count > 0;
-        if (userWithRoles.HasJasperAccess())
+        if (currentUser.HasJasperAccess())
         {
             return Ok(new { alreadyAuthorized = true });
         }
-        if (!userWithRoles.IsActive && hasRoles)
-        {
-            return Forbid();
-        }
-        if (userWithRoles.IsActive && !hasRoles)
+        if (currentUser.IsActive)
         {
             return BadRequest(new[] { "Invalid user. Please contact the JASPER admin." });
+        }
+        if (currentUser.Roles?.Count > 0)
+        {
+            return Forbid();
         }
 
         // Use the stored DTO for the update so inherited roles stay assigned to their groups.

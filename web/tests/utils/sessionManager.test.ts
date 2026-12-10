@@ -40,6 +40,8 @@ const databaseUser = {
   id: claims.userId,
   email: claims.email,
   isActive: true,
+  groupIds: ['stored-group-id'],
+  groups: ['Judiciary'],
   roles: ['Judge'],
   judgeId: 12,
   permissions: [PERMISSIONS.VIEW_ORDERS_DASHBOARD],
@@ -257,7 +259,7 @@ describe('JASPER session initialization', () => {
     }));
     const page = await visit('dashboard', {
       'api/auth/info': () => ({ ...claims, isActive: false, roles: [] }),
-      'api/users/me': () => ({ ...databaseUser, isActive: false, roles: [], judgeId: null }),
+      'api/users/me': () => ({ ...databaseUser, isActive: false, groupIds: [], groups: [], roles: [], judgeId: null }),
     });
     await page.router.isReady();
     await flushPromises();
@@ -387,6 +389,36 @@ describe('JASPER session initialization', () => {
     expect(page.wrapper.text()).toContain('Warning, you do not have valid access to JASPER.');
     expect(page.wrapper.get('v-btn').attributes('disabled')).toBeDefined();
     expect(page.urls()).toEqual(['api/auth/info', 'api/users/me']);
+  });
+
+  it.each([
+    { groups: [], roles: databaseUser.roles },
+    { groups: undefined, roles: databaseUser.roles },
+    { groups: databaseUser.groups, roles: [] },
+  ])('blocks access for active accounts with missing resolved groups or roles (%j)', async (authorization) => {
+    const page = await visit('dashboard', {
+      'api/auth/info': () => ({ ...claims, groups: ['court-viewer-supreme'], roles: authorization.roles }),
+      'api/users/me': () => ({ ...databaseUser, ...authorization }),
+    });
+    await page.router.isReady();
+
+    expect(page.store.sessionState).toBe(SESSION_STATES.ACCESS_REQUIRED);
+    expect(page.wrapper.text()).toContain('Warning, you do not have valid access to JASPER.');
+    expect(page.wrapper.get('v-btn').attributes('disabled')).toBeDefined();
+    expect(page.urls()).toEqual(['api/auth/info', 'api/users/me']);
+    expect(login).not.toHaveBeenCalled();
+    expect(logout).not.toHaveBeenCalled();
+  });
+
+  it('does not reauthenticate when a protected request returns HTTP 403', async () => {
+    const page = await visit('dashboard', { 'api/protected': rejectRequest(403) });
+    await page.router.isReady();
+
+    await expect(page.http.get('api/protected')).rejects.toThrow();
+
+    expect(page.store.sessionState).toBe(SESSION_STATES.AUTHORIZED);
+    expect(login).not.toHaveBeenCalled();
+    expect(logout).not.toHaveBeenCalled();
   });
 
   it.each([undefined, 0, -1])('fails initialization without a valid effective judge ID (%s)', async (judgeId) => {

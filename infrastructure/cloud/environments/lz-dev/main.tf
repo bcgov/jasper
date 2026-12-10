@@ -178,6 +178,15 @@ module "lambda" {
   get_assigned_cases_lambda_timeout = var.get_assigned_cases_lambda_timeout
 }
 
+# Lambda auto-created these log groups on first invocation, so adopt them into state.
+# Safe to remove once this has applied successfully.
+import {
+  for_each = toset(["authorizer", "rotate-key", "proxy-request", "get-assigned-cases-request"])
+
+  to = module.lambda.aws_cloudwatch_log_group.lambda[each.key]
+  id = "/aws/lambda/${var.app_name}-${each.key}-lambda-${var.environment}"
+}
+
 # Create Cloudwatch LogGroups
 module "ecs_api_td_log_group" {
   source        = "../../modules/Cloudwatch/LogGroup"

@@ -17,6 +17,7 @@ describe('RequestAccess', () => {
     userId: 'user-1',
     email: 'test@example.com',
     isActive: false,
+    groups: [],
     roles: [],
     isPendingRegistration: true,
   } as unknown as UserInfo;
@@ -101,7 +102,8 @@ describe('RequestAccess', () => {
 
   it.each([
     { user: { ...record, roles: ['Judge'] }, warning: 'Your user has been disabled.' },
-    { user: { ...record, isActive: true }, warning: 'Warning, you do not have valid access to JASPER.' },
+    { user: { ...record, isActive: true, groups: ['Judiciary'] }, warning: 'Warning, you do not have valid access to JASPER.' },
+    { user: { ...record, isActive: true, roles: ['Judge'] }, warning: 'Warning, you do not have valid access to JASPER.' },
     { user: null, warning: 'Warning, you do not have valid access to JASPER.' },
     { user: { ...record, email: '' }, warning: 'Warning, you do not have valid access to JASPER.' },
   ])('blocks invalid or disabled accounts and preserves the warning ($warning)', async ({ user, warning }) => {

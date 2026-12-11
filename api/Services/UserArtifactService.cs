@@ -249,7 +249,7 @@ public class UserArtifactService(
 
             var entities = await this.Repo.SearchAsync(criteria, this.GetCurrentUserId());
 
-            var dtos = entities.Select(e => this.Mapper.Map<UserArtifact, UserArtifactDto>(e));
+            var dtos = entities.Select(e => this.Mapper.Map<UserArtifact, UserArtifactDto>(e)).ToList();
 
             return OperationResult<IEnumerable<UserArtifactDto>>.Success(dtos);
         }

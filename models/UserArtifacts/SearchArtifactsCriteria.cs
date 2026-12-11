@@ -13,4 +13,15 @@ public class SearchArtifactsCriteria
     public DateTime? UpdatedAfter { get; set; }
     public DateTime? UpdatedBefore { get; set; }
     public bool IncludeDeleted { get; set; }
+
+    /// <summary>
+    /// Document Id for a document (Criminal/Civil Document, Order)
+    /// </summary>
+    public string DocumentId { get; set; }
+
+    /// <summary>
+    /// Content of a Note case-insensitive match
+    /// </summary>
+    public string Content { get; set; }
+
 }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using MongoDB.Bson;
@@ -76,6 +77,18 @@ public class UserArtifactRepository(JasperDbContext context, IMongoDatabase mong
         if (criteria.Tags?.Count > 0)
         {
             filter &= filterBuilder.AnyIn<string>(nameof(Note.Tags), criteria.Tags);
+        }
+
+        if (!string.IsNullOrWhiteSpace(criteria.DocumentId))
+        {
+            filter &= filterBuilder.Eq(nameof(Annotation.DocumentId), criteria.DocumentId);
+        }
+
+        if (!string.IsNullOrWhiteSpace(criteria.Content))
+        {
+            filter &= filterBuilder.Regex(
+                nameof(Note.Content),
+                new BsonRegularExpression(Regex.Escape(criteria.Content), "i"));
         }
 
         if (criteria.CreatedAfter.HasValue)

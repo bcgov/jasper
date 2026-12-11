@@ -71,6 +71,21 @@ public class SearchArtifactsCriteriaValidatorTests
             .WithErrorMessage("LabelMatches contains unsupported label keys.");
     }
 
+    [Fact]
+    public void Validate_WhenLabelValueIsNull_ShouldHaveError()
+    {
+        var criteria = GetMockCriteria();
+        criteria.LabelMatches = new Dictionary<string, string>
+        {
+            [LabelConstants.PHYSICAL_FILE_ID] = null
+        };
+
+        var result = _validator.TestValidate(criteria);
+
+        result.ShouldHaveValidationErrorFor(x => x.LabelMatches)
+            .WithErrorMessage("LabelMatches cannot contain null values.");
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -83,5 +98,82 @@ public class SearchArtifactsCriteriaValidatorTests
 
         result.ShouldHaveValidationErrorFor(x => x.LabelMatches)
             .WithErrorMessage("LabelMatches must not be empty.");
+    }
+
+    [Fact]
+    public void Validate_WhenDocumentIdIsUsedForAnnotation_ShouldPass()
+    {
+        var criteria = GetMockCriteria();
+        criteria.ArtifactType = ArtifactType.Annotation;
+        criteria.DocumentId = "doc-1";
+
+        var result = _validator.TestValidate(criteria);
+
+        result.ShouldNotHaveValidationErrorFor(x => x.DocumentId);
+    }
+
+    [Fact]
+    public void Validate_WhenDocumentIdIsUsedForNote_ShouldHaveError()
+    {
+        var criteria = GetMockCriteria();
+        criteria.DocumentId = "doc-1";
+
+        var result = _validator.TestValidate(criteria);
+
+        result.ShouldHaveValidationErrorFor(x => x.DocumentId)
+            .WithErrorMessage("DocumentId can only be used when searching annotations.");
+    }
+
+    [Fact]
+    public void Validate_WhenContentIsUsedForNote_ShouldPass()
+    {
+        var criteria = GetMockCriteria();
+        criteria.Content = "note content";
+
+        var result = _validator.TestValidate(criteria);
+
+        result.ShouldNotHaveValidationErrorFor(x => x.Content);
+    }
+
+    [Fact]
+    public void Validate_WhenContentIsUsedForAnnotation_ShouldHaveError()
+    {
+        var criteria = GetMockCriteria();
+        criteria.ArtifactType = ArtifactType.Annotation;
+        criteria.Content = "note content";
+
+        var result = _validator.TestValidate(criteria);
+
+        result.ShouldHaveValidationErrorFor(x => x.Content)
+            .WithErrorMessage("Content can only be used when searching notes.");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Validate_WhenDocumentIdIsBlank_ShouldHaveError(string documentId)
+    {
+        var criteria = GetMockCriteria();
+        criteria.ArtifactType = ArtifactType.Annotation;
+        criteria.DocumentId = documentId;
+
+        var result = _validator.TestValidate(criteria);
+
+        result.ShouldHaveValidationErrorFor(x => x.DocumentId)
+            .WithErrorMessage("DocumentId cannot be empty or whitespace.");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Validate_WhenContentIsBlank_ShouldHaveError(string content)
+    {
+        var criteria = GetMockCriteria();
+        criteria.Content = content;
+
+        var result = _validator.TestValidate(criteria);
+
+        result.ShouldHaveValidationErrorFor(x => x.Content)
+            .WithErrorMessage("Content cannot be empty or whitespace.");
     }
 }

@@ -221,6 +221,36 @@ public class UserArtifactRepositoryTests
     }
 
     [Fact]
+    public async Task SearchAsync_DocumentId_FiltersAnnotations()
+    {
+        SetupFind();
+
+        await _repository.SearchAsync(new SearchArtifactsCriteria
+        {
+            ArtifactType = ArtifactType.Annotation,
+            DocumentId = "doc-1"
+        }, UserId);
+
+        RenderedFilter()[nameof(Annotation.DocumentId)].AsString.Should().Be("doc-1");
+    }
+
+    [Fact]
+    public async Task SearchAsync_Content_FiltersNotesByCaseInsensitiveContains()
+    {
+        SetupFind();
+
+        await _repository.SearchAsync(new SearchArtifactsCriteria
+        {
+            ArtifactType = ArtifactType.Note,
+            Content = "note.* content"
+        }, UserId);
+
+        var content = RenderedFilter()[nameof(Note.Content)].AsBsonRegularExpression;
+        content.Pattern.Should().Be(System.Text.RegularExpressions.Regex.Escape("note.* content"));
+        content.Options.Should().Be("i");
+    }
+
+    [Fact]
     public async Task SearchAsync_DateRanges_FiltersWithInclusiveBounds()
     {
         SetupFind();

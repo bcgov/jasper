@@ -167,8 +167,9 @@ export class ApiService {
         forwardAuthorization: options?.forwardAuthorization === true,
       });
       const url = `${event.path}?${queryString}`;
+      const requestResource = event.resource ?? "unknown";
 
-      console.log(`${method} ${url}`);
+      console.log(`Incoming request: method=${method} resource=${requestResource}`);
 
       // Determine response type
       const isBinary =
@@ -196,7 +197,7 @@ export class ApiService {
     } catch (error) {
       console.error("Error handling request:", {
         method: event?.httpMethod,
-        path: event?.path,
+        resource: event?.resource,
         error: error instanceof Error ? error.message : String(error),
       });
 

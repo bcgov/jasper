@@ -136,11 +136,22 @@ public class NoteDtoValidatorTests
     }
 
     [Fact]
-    public void Validate_WhenLabelsContainRequiredAndExtraKeys_ShouldPass()
+    public void Validate_WhenLabelsContainUnsupportedKeys_ShouldHaveError()
     {
         var dto = GetMockDto();
         dto.Labels["case-id"] = "123";
-        dto.Labels["a$b"] = "x";
+
+        var result = _validator.TestValidate(dto);
+
+        result.ShouldHaveValidationErrorFor(r => r.Labels)
+            .WithErrorMessage("Labels contains unsupported label keys.");
+    }
+
+    [Fact]
+    public void Validate_WhenLabelsContainSupportedOptionalKeys_ShouldPass()
+    {
+        var dto = GetMockDto();
+        dto.Labels[LabelConstants.JUDGE_ID] = "123";
 
         var result = _validator.TestValidate(dto);
 

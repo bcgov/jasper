@@ -17,9 +17,9 @@ public class UserArtifactService(
     IAppCache cache,
     IMapper mapper,
     ILogger<UserArtifactService> logger,
-    IRepositoryBase<UserArtifact> userArtifactRepo,
+    IUserArtifactRepository userArtifactRepo,
     ICurrentUser currentUser,
-    ICourtFileService courtFileService) : CrudServiceBase<IRepositoryBase<UserArtifact>, UserArtifact, UserArtifactDto>(
+    ICourtFileService courtFileService) : CrudServiceBase<IUserArtifactRepository, UserArtifact, UserArtifactDto>(
         cache,
         mapper,
         logger,
@@ -238,6 +238,25 @@ public class UserArtifactService(
         {
             this.Logger.LogError(ex, "Error updating user artifact: {Message}", ex.Message);
             return OperationResult<UserArtifactDto>.Failure("Error when updating user artifact.");
+        }
+    }
+
+    public async Task<OperationResult<IEnumerable<UserArtifactDto>>> SearchAsync(SearchArtifactsCriteria criteria)
+    {
+        try
+        {
+            ArgumentNullException.ThrowIfNull(criteria);
+
+            var entities = await this.Repo.SearchAsync(criteria, this.GetCurrentUserId());
+
+            var dtos = entities.Select(e => this.Mapper.Map<UserArtifact, UserArtifactDto>(e)).ToList();
+
+            return OperationResult<IEnumerable<UserArtifactDto>>.Success(dtos);
+        }
+        catch (Exception ex)
+        {
+            this.Logger.LogError(ex, "Error searching user artifacts: {Message}", ex.Message);
+            return OperationResult<IEnumerable<UserArtifactDto>>.Failure("Error when searching user artifacts.");
         }
     }
 

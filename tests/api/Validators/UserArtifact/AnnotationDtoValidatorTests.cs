@@ -86,7 +86,7 @@ public class AnnotationDtoValidatorTests
     public void Validate_WhenRequiredLabelKeysAreMissing_ShouldHaveError()
     {
         var dto = GetMockDto();
-        dto.Labels = new Dictionary<string, string> { ["a"] = "value" };
+        dto.Labels = new Dictionary<string, string> { [LabelConstants.JUDGE_ID] = "123" };
 
         var result = _validator.TestValidate(dto);
 
@@ -130,12 +130,30 @@ public class AnnotationDtoValidatorTests
             [LabelConstants.PHYSICAL_FILE_ID] = "1",
             [LabelConstants.DIVISION] = "R",
             [LabelConstants.COURT_CLASS_CD] = "R",
-            ["optional"] = "   "
+            [LabelConstants.JUDGE_ID] = "   "
         };
 
         var result = _validator.TestValidate(dto);
 
         result.ShouldNotHaveValidationErrorFor(r => r.Labels);
+    }
+
+    [Fact]
+    public void Validate_WhenOptionalLabelValueIsNull_ShouldHaveError()
+    {
+        var dto = GetMockDto();
+        dto.Labels = new Dictionary<string, string>
+        {
+            [LabelConstants.PHYSICAL_FILE_ID] = "1",
+            [LabelConstants.DIVISION] = "R",
+            [LabelConstants.COURT_CLASS_CD] = "R",
+            [LabelConstants.JUDGE_ID] = null
+        };
+
+        var result = _validator.TestValidate(dto);
+
+        result.ShouldHaveValidationErrorFor(r => r.Labels)
+            .WithErrorMessage("Label values cannot be null.");
     }
 
     [Fact]

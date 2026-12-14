@@ -27,7 +27,7 @@ public class UserArtifactServiceTests
     private const string CurrentUserId = "user-1";
     private const string OtherUserId = "user-2";
 
-    private readonly Mock<IRepositoryBase<UserArtifact>> _repo = new();
+    private readonly Mock<IUserArtifactRepository> _repo = new();
     private readonly Mock<ILogger<UserArtifactService>> _logger = new();
     private readonly Mock<ICurrentUser> _currentUser = new();
     private readonly Mock<ICourtFileService> _courtFileService = new();
@@ -132,6 +132,18 @@ public class UserArtifactServiceTests
 
         result.Succeeded.Should().BeFalse();
         result.Errors.Should().ContainSingle().Which.Should().Be("Criminal file with id: 12345 is not found.");
+    }
+
+    [Fact]
+    public async Task ValidateAsync_CourtFileValidationReturnsMultipleErrors_ReturnsAllErrors()
+    {
+        var dto = CreateNoteDto();
+        SetupCourtFileValidation(OperationResult.Failure("error 1", "error 2"));
+
+        var result = await _service.ValidateAsync(dto);
+
+        result.Succeeded.Should().BeFalse();
+        result.Errors.Should().Equal("error 1", "error 2");
     }
 
     [Fact]
@@ -1001,6 +1013,101 @@ public class UserArtifactServiceTests
 
         result.Succeeded.Should().BeFalse();
         result.Errors.Should().ContainSingle().Which.Should().Be("Error when deleting user artifacts.");
+        _logger.Verify(l => l.Log(
+            LogLevel.Error,
+            It.IsAny<EventId>(),
+            It.IsAny<It.IsAnyType>(),
+            It.IsAny<Exception>(),
+            It.IsAny<Func<It.IsAnyType, Exception, string>>()), Times.Once);
+    }
+
+    #endregion
+
+    #region SearchAsync
+
+    private static SearchArtifactsCriteria CreateCriteria() => new()
+    {
+        ArtifactType = ArtifactType.Note,
+        LabelMatches = new Dictionary<string, string> { [LabelConstants.PHYSICAL_FILE_ID] = PhysicalFileId }
+    };
+
+    [Fact]
+    public async Task SearchAsync_PassesCriteriaAndCurrentUserIdToRepository()
+    {
+        var criteria = CreateCriteria();
+        _repo.Setup(r => r.SearchAsync(criteria, CurrentUserId)).ReturnsAsync([]);
+
+        var result = await _service.SearchAsync(criteria);
+
+        result.Succeeded.Should().BeTrue();
+        _repo.Verify(r => r.SearchAsync(criteria, CurrentUserId), Times.Once);
+    }
+
+    [Fact]
+    public async Task SearchAsync_ReturnsMappedArtifacts_OfDifferentTypes()
+    {
+        var criteria = CreateCriteria();
+        _repo.Setup(r => r.SearchAsync(criteria, CurrentUserId))
+            .ReturnsAsync([CreateNote(), CreateAnnotation()]);
+
+        var result = await _service.SearchAsync(criteria);
+
+        result.Succeeded.Should().BeTrue();
+        result.Payload.Should().HaveCount(2);
+        result.Payload.OfType<NoteDto>().Should().ContainSingle().Which.Content.Should().Be("content");
+        result.Payload.OfType<AnnotationDto>().Should().ContainSingle().Which.DocumentId.Should().Be("doc-1");
+    }
+
+    [Fact]
+    public async Task SearchAsync_NoMatches_ReturnsEmptyPayload()
+    {
+        var criteria = CreateCriteria();
+        _repo.Setup(r => r.SearchAsync(criteria, CurrentUserId)).ReturnsAsync([]);
+
+        var result = await _service.SearchAsync(criteria);
+
+        result.Succeeded.Should().BeTrue();
+        result.Payload.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task SearchAsync_NullCriteria_ReturnsFailureAndLogsError()
+    {
+        var result = await _service.SearchAsync(null);
+
+        result.Succeeded.Should().BeFalse();
+        result.Errors.Should().ContainSingle().Which.Should().Be("Error when searching user artifacts.");
+        _repo.Verify(r => r.SearchAsync(It.IsAny<SearchArtifactsCriteria>(), It.IsAny<string>()), Times.Never);
+        _logger.Verify(l => l.Log(
+            LogLevel.Error,
+            It.IsAny<EventId>(),
+            It.IsAny<It.IsAnyType>(),
+            It.IsAny<Exception>(),
+            It.IsAny<Func<It.IsAnyType, Exception, string>>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task SearchAsync_NoAuthenticatedUser_ReturnsFailureWithoutQueryingRepository()
+    {
+        SetCurrentUser(null);
+
+        var result = await _service.SearchAsync(CreateCriteria());
+
+        result.Succeeded.Should().BeFalse();
+        result.Errors.Should().ContainSingle().Which.Should().Be("Error when searching user artifacts.");
+        _repo.Verify(r => r.SearchAsync(It.IsAny<SearchArtifactsCriteria>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task SearchAsync_RepositoryThrows_ReturnsFailureAndLogsError()
+    {
+        var criteria = CreateCriteria();
+        _repo.Setup(r => r.SearchAsync(criteria, CurrentUserId)).ThrowsAsync(new InvalidOperationException("boom"));
+
+        var result = await _service.SearchAsync(criteria);
+
+        result.Succeeded.Should().BeFalse();
+        result.Errors.Should().ContainSingle().Which.Should().Be("Error when searching user artifacts.");
         _logger.Verify(l => l.Log(
             LogLevel.Error,
             It.IsAny<EventId>(),

@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using JCCommon.Clients.FileServices;
 using Microsoft.Extensions.Configuration;
 using Newtonsoft.Json.Serialization;
+using Scv.Api.Services.Files;
 using Scv.Core.ContractResolver;
 using Scv.Core.Helpers.Extensions;
 using Scv.Models.Document;
@@ -30,6 +31,7 @@ public class ROPStrategy : IDocumentStrategy
     public async Task<MemoryStream> Invoke(PdfDocumentRequestDetails documentRequest)
     {
         var courtLevelCd = Enum.Parse<JCCommon.Clients.FileServices.CourtLevelCd>(documentRequest.CourtLevelCd, true);
+        CourtFileAccess.EnsureRecordOfProceedingsSelectorAllowed(courtLevelCd);
         var courtClassCd = Enum.Parse<JCCommon.Clients.FileServices.CourtClassCd>(documentRequest.CourtClassCd, true);
         var recordsOfProceeding = await _filesClient.FilesRecordOfProceedingsAsync(
             _currentUser.AgencyCode(),

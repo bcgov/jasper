@@ -10,6 +10,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json.Serialization;
 using Scv.Core.ContractResolver;
+using Scv.Core.Exceptions;
 using Scv.Core.Helpers;
 using Scv.Core.Helpers.Extensions;
 using Scv.Db.Models;
@@ -133,12 +134,15 @@ namespace Scv.Api.Services.Files
 
             // CourtLevel = "S"  Supreme court data, CourtLevel = "P" - Province.
             // Only Provincial files can be accessed in JASPER
-            return await _filesClient.FilesCivilGetAsync(_requestAgencyIdentifierId, _requestPartId,
+            var response = await _filesClient.FilesCivilGetAsync(_requestAgencyIdentifierId, _requestPartId,
                 _applicationCode, fcq.SearchMode, fcq.FileHomeAgencyId, fcq.FileNumber, fcq.FilePrefix,
                 fcq.FilePermissions, fcq.FileSuffixNumber, fcq.MDocReferenceTypeCode, fcq.CourtClass, CourtLevelCd.P,
                 fcq.NameSearchType, fcq.LastName, fcq.OrgName, fcq.GivenName, fcq.Birth?.ToString("yyyy-MM-dd"),
                 fcq.SearchByCrownPartId, fcq.SearchByCrownActiveOnly, fcq.SearchByCrownFileDesignation,
                 fcq.MdocJustinNumberSet, fcq.PhysicalFileIdSet);
+
+            // The upstream court level filter is not relied upon; prohibited rows are removed here.
+            return CourtFileAccess.ExcludeProhibitedFiles(response);
         }
 
         public async Task<List<RedactedCivilFileDetailResponse>> GetFilesByAgencyIdCodeAndFileNumberText(string location,
@@ -181,7 +185,9 @@ namespace Scv.Api.Services.Files
             }
 
             var fileDetailResponses = await fileDetailTasks.WhenAll();
-            fileDetails = fileDetailResponses.SelectToList(fdr => _mapper.Map<RedactedCivilFileDetailResponse>(fdr));
+            fileDetails = fileDetailResponses
+                .Where(fdr => fdr == null || CourtFileAccess.IsAllowed(CourtFileAccess.ToCourtLevel(fdr.CourtLevelCd)))
+                .SelectToList(fdr => _mapper.Map<RedactedCivilFileDetailResponse>(fdr));
 
             foreach (var fileDetail in fileDetails)
                 fileDetail.NextApprDt = fileIdAndAppearanceDate.First(fa => fa.PhysicalFileId == fileDetail.PhysicalFileId)
@@ -192,15 +198,23 @@ namespace Scv.Api.Services.Files
 
         public async Task<RedactedCivilFileDetailResponse> FileIdAsync(string fileId, bool isVcUser, bool isStaff)
         {
-            async Task<CivilFileDetailResponse> FileDetails() => await _filesClient.FilesCivilGetAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, fileId);
             async Task<CivilFileContent> FileContent() => await _filesClient.FilesCivilFilecontentAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, null, null, null, null, fileId);
             async Task<CivilAppearanceResponse> Appearances() => await PopulateDetailAppearancesAsync(FutureYN.Y, HistoryYN.Y, fileId);
 
-            var fileDetailTask = _cache.GetOrAddAsync($"CivilFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails);
+            var fileDetailTask = GetFileDetailsAsync(fileId);
             var fileContentTask = _cache.GetOrAddAsync($"CivilFileContent-{fileId}-{_requestAgencyIdentifierId}", FileContent);
             var appearancesTask = _cache.GetOrAddAsync($"CivilAppearancesFull-{fileId}-{_requestAgencyIdentifierId}", Appearances);
 
-            await Task.WhenAll(appearancesTask, fileContentTask, fileDetailTask);
+            var retrieval = Task.WhenAll(appearancesTask, fileContentTask, fileDetailTask);
+            try
+            {
+                await retrieval;
+            }
+            catch
+            {
+                CourtFileAccess.RethrowDenial(retrieval.Exception);
+                throw;
+            }
 
             ValidUserHelper.CheckIfValidUser(fileDetailTask.Result.ResponseMessageTxt);
             if (fileDetailTask.Result?.PhysicalFileId == null)
@@ -266,9 +280,7 @@ namespace Scv.Api.Services.Files
 
         public async Task<CivilAppearanceDetailDocuments> DetailedAppearanceDocuments(string fileId, string appearanceId)
         {
-            async Task<CivilFileDetailResponse> FileDetails() => await _filesClient.FilesCivilGetAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, fileId);
-
-            var fileDetail = await _cache.GetOrAddAsync($"CivilFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails);
+            var fileDetail = await GetFileDetailsAsync(fileId);
             var fileDetailDocuments = fileDetail.Document.Where(doc => doc.Appearance != null && doc.Appearance.Any(app => app.AppearanceId == appearanceId)).ToList();
             var documentsTask = PopulateDetailedAppearanceDocuments(fileDetailDocuments, false);
             var agencyIdTask = _locationService.GetLocationAgencyIdentifier(fileDetail.HomeLocationAgenId);
@@ -289,15 +301,23 @@ namespace Scv.Api.Services.Files
 
         public async Task<CivilAppearanceDetailParties> DetailedAppearanceParties(string fileId, string appearanceId)
         {
-            async Task<CivilFileDetailResponse> FileDetails() => await _filesClient.FilesCivilGetAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, fileId);
             async Task<CivilFileAppearancePartyResponse> AppearanceParty() => await _filesClient.FilesCivilAppearancePartiesAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, appearanceId);
             async Task<CivilAppearanceResponse> Appearances() => await PopulateDetailAppearancesAsync(FutureYN.Y, HistoryYN.Y, fileId);
 
-            var fileDetailTask = _cache.GetOrAddAsync($"CivilFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails);
+            var fileDetailTask = GetFileDetailsAsync(fileId);
             var appearancePartyTask = _cache.GetOrAddAsync($"CivilAppearanceParty-{fileId}-{appearanceId}-{_requestAgencyIdentifierId}", AppearanceParty);
             var appearancesTask = _cache.GetOrAddAsync($"CivilAppearancesFull-{fileId}-{_requestAgencyIdentifierId}", Appearances);
 
-            await Task.WhenAll(fileDetailTask, appearancesTask, appearancePartyTask);
+            var retrieval = Task.WhenAll(fileDetailTask, appearancesTask, appearancePartyTask);
+            try
+            {
+                await retrieval;
+            }
+            catch
+            {
+                CourtFileAccess.RethrowDenial(retrieval.Exception);
+                throw;
+            }
             var detail = fileDetailTask.Result;
             var targetAppearance = appearancesTask.Result?.ApprDetail?.FirstOrDefault(app => app.AppearanceId == appearanceId);
 
@@ -331,6 +351,9 @@ namespace Scv.Api.Services.Files
         {
             async Task<CivilFileAppearanceApprMethodResponse> AppearanceMethods() => await _filesClient.FilesCivilAppearanceAppearancemethodsAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, appearanceId);
 
+            if (!await HasAppearanceAsync(fileId, appearanceId))
+                return null;
+
             var appearanceMethods = await _cache.GetOrAddAsync($"CivilAppearanceMethods-{fileId}-{appearanceId}-{_requestAgencyIdentifierId}", AppearanceMethods);
 
             var detailedAppearance = new CivilAppearanceDetailMethods
@@ -342,11 +365,22 @@ namespace Scv.Api.Services.Files
             return detailedAppearance;
         }
 
-        public async Task<JustinReportResponse> CourtSummaryReportAsync(string appearanceId, string reportName)
+        public Task<JustinReportResponse> CourtSummaryReportAsync(string appearanceId, string reportName, string fileId = null) =>
+            CourtSummaryReportAsync(appearanceId, reportName, fileId, requireUserCredentials: false);
+
+        internal async Task<JustinReportResponse> CourtSummaryReportAsync(string appearanceId, string reportName, string fileId, bool requireUserCredentials)
         {
-            var justinReportResponse = await _filesClient.FilesCivilCourtsummaryreportAsync(_requestAgencyIdentifierId,
+            if (requireUserCredentials)
+                FileServiceCredentials.RequireUserCredentials(_currentUser);
+
+            var hasAssociation = string.IsNullOrWhiteSpace(fileId)
+                ? await HasAppearanceFileAssociationAsync(appearanceId)
+                : await HasAppearanceAsync(fileId, appearanceId);
+            if (!hasAssociation)
+                throw new NotFoundException("Couldn't find CSR with this appearance id.");
+
+            return await _filesClient.FilesCivilCourtsummaryreportAsync(_requestAgencyIdentifierId,
                 _requestPartId, _applicationCode, appearanceId, reportName);
-            return justinReportResponse;
         }
 
         public async Task<CivilFileContent> FileContentAsync(string agencyId, string roomCode, DateTime? proceeding, string appearanceId, string physicalFileId)
@@ -369,10 +403,21 @@ namespace Scv.Api.Services.Files
 
             // Cache case file data by (fileId, requestAgencyIdentifierId). Other fields (_applicationCode, _requestPartId)
             // are effectively constant (env-based) and documentIds are only used to filter after retrieval, so they are not included in the cache key.
-            var fileDetailTask = _cache.GetOrAddAsync($"GetDocumentsByIds-CivilFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails);
+            var fileDetailTask = CourtFileAccess.GetAuthorizedAsync(
+                () => _cache.GetOrAddAsync($"GetDocumentsByIds-CivilFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails),
+                detail => CourtFileAccess.ToCourtLevel(detail.CourtLevelCd));
             var fileContentTask = _cache.GetOrAddAsync($"GetDocumentsByIds-CivilFileContent-{fileId}-{_requestAgencyIdentifierId}", FileContent);
 
-            await Task.WhenAll(fileDetailTask, fileContentTask);
+            var retrieval = Task.WhenAll(fileDetailTask, fileContentTask);
+            try
+            {
+                await retrieval;
+            }
+            catch
+            {
+                CourtFileAccess.RethrowDenial(retrieval.Exception);
+                throw;
+            }
 
             var detail = _mapper.Map<RedactedCivilFileDetailResponse>(fileDetailTask.Result);
             var fileContentCivilFile = fileContentTask.Result?.CivilFile?.First(cf => cf.PhysicalFileID == fileId);
@@ -390,9 +435,83 @@ namespace Scv.Api.Services.Files
             return [.. binderDocuments.Where(bd => documentIds.Contains(bd.CivilDocumentId))]; // Must re-apply document id filter to avoid reference documents being re-added by PopulateDetailDocuments.
         }
 
+        internal async Task<bool> HasDocumentAsync(string fileId, string documentId)
+        {
+            var detail = await GetFileDetailsAsync(fileId);
+            ValidUserHelper.CheckIfValidUser(detail?.ResponseMessageTxt);
+            if (detail?.PhysicalFileId != fileId)
+                return false;
+
+            // Ordinary civil viewers and bundles send document IDs. FileServices also documents
+            // image IDs, and reference viewers send the ObjectGuid from the reference row.
+            if (detail.Document?.Any(doc => doc?.CivilDocumentId == documentId || doc?.ImageId == documentId) == true ||
+                detail.ReferenceDocument?.Any(doc => doc?.ObjectGuid == documentId) == true)
+                return true;
+
+            var content = await GetFileContentAsync(fileId);
+            var file = content?.CivilFile?.FirstOrDefault(candidate => candidate?.PhysicalFileID == fileId &&
+                candidate.Document?.Any(doc => doc?.DocumentId == documentId || doc?.ImageId == documentId) == true);
+            if (file == null)
+                return false;
+
+            CourtFileAccess.EnsureAllowed(CourtFileAccess.ToCourtLevel(file.CourtLevelCd));
+            return true;
+        }
+
         #endregion Methods
 
         #region Helpers
+
+        #region File Retrieval
+
+        private async Task<bool> HasAppearanceAsync(string fileId, string appearanceId)
+        {
+            var fileDetail = await GetFileDetailsAsync(fileId);
+            if (string.IsNullOrWhiteSpace(fileDetail?.PhysicalFileId) || string.IsNullOrWhiteSpace(appearanceId))
+                return false;
+
+            // File detail contains previous appearances from file content. Check the file-scoped list if there is no match.
+            if (fileDetail.Appearance?.Any(app => app?.AppearanceId == appearanceId) == true)
+                return true;
+
+            var appearances = await _filesClient.FilesCivilAppearancesAsync(
+                _requestAgencyIdentifierId, _requestPartId, _applicationCode, FutureYN.Y, HistoryYN.Y, fileId);
+            return appearances?.ApprDetail?.Any(app => app?.AppearanceId == appearanceId) == true;
+        }
+
+        private async Task<bool> HasAppearanceFileAssociationAsync(string appearanceId)
+        {
+            if (string.IsNullOrWhiteSpace(appearanceId))
+                return false;
+
+            var content = await _filesClient.FilesCivilFilecontentAsync(
+                _requestAgencyIdentifierId, _requestPartId, _applicationCode, null, null, null, appearanceId, null);
+            if (content?.CivilFile == null)
+                return false;
+
+            foreach (var file in content.CivilFile)
+                CourtFileAccess.EnsureAllowed(CourtFileAccess.ToCourtLevel(file?.CourtLevelCd));
+
+            return content.CivilFile.Any(file => !string.IsNullOrWhiteSpace(file?.PhysicalFileID));
+        }
+
+        private Task<CivilFileDetailResponse> GetFileDetailsAsync(string fileId)
+        {
+            async Task<CivilFileDetailResponse> FileDetails() => await _filesClient.FilesCivilGetAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, fileId);
+
+            return CourtFileAccess.GetAuthorizedAsync(
+                () => _cache.GetOrAddAsync($"CivilFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails),
+                detail => CourtFileAccess.ToCourtLevel(detail.CourtLevelCd));
+        }
+
+        private Task<CivilFileContent> GetFileContentAsync(string fileId)
+        {
+            Task<CivilFileContent> FileContent() => _filesClient.FilesCivilFilecontentAsync(
+                _requestAgencyIdentifierId, _requestPartId, _applicationCode, null, null, null, null, fileId);
+            return _cache.GetOrAddAsync($"CivilFileContent-{fileId}-{_requestAgencyIdentifierId}", FileContent);
+        }
+
+        #endregion File Retrieval
 
         #region Civil Details
 

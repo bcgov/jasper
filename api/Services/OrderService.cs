@@ -18,6 +18,7 @@ using Newtonsoft.Json;
 using Scv.Api.Documents;
 using Scv.Api.Documents.Extractors;
 using Scv.Api.Jobs;
+using Scv.Api.Services.Files;
 using Scv.Api.SignalR.Notifications;
 using Scv.Core.Helpers.Extensions;
 using Scv.Core.Infrastructure;
@@ -221,6 +222,10 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
             this.Logger.LogInformation("Successfully upserted order {OrderId}.", orderDto.Id);
 
             return OperationResult<OrderDto>.Success(orderDto);
+        }
+        catch (CourtFileDeniedException)
+        {
+            throw;
         }
         catch (Exception ex)
         {

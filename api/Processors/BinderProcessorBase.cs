@@ -14,6 +14,8 @@ public interface IBinderProcessor
 {
     public BinderDto Binder { get; }
     Task<OperationResult> ValidateAsync();
+    Task<OperationResult> ValidateForDeletionAsync();
+    Task AuthorizeExistingContentAsync();
     Task PreProcessAsync();
     Task<OperationResult> ProcessAsync();
 }
@@ -26,6 +28,10 @@ public abstract class BinderProcessorBase(
     public ClaimsPrincipal CurrentUser { get; } = currentUser;
     public BinderDto Binder { get; } = binder;
     public IValidator<BinderDto> BasicValidator { get; } = basicValidator;
+
+    public virtual Task<OperationResult> ValidateForDeletionAsync() => ValidateAsync();
+
+    public virtual Task AuthorizeExistingContentAsync() => Task.CompletedTask;
 
     public virtual Task PreProcessAsync()
     {

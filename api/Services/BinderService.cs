@@ -12,6 +12,7 @@ using MongoDB.Driver;
 using Newtonsoft.Json;
 using Scv.Api.Documents;
 using Scv.Api.Processors;
+using Scv.Api.Services.Files;
 using Scv.Core.Helpers.Extensions;
 using Scv.Core.Infrastructure;
 using Scv.Db.Contants;
@@ -49,7 +50,10 @@ public class BinderService(
 
     public override string CacheName => nameof(BinderService);
 
-    public async Task<OperationResult<List<BinderDto>>> GetByLabels(Dictionary<string, string> labels)
+    public Task<OperationResult<List<BinderDto>>> GetByLabels(Dictionary<string, string> labels) =>
+        GetByLabels(labels, forBundleProcessing: false);
+
+    private async Task<OperationResult<List<BinderDto>>> GetByLabels(Dictionary<string, string> labels, bool forBundleProcessing)
     {
         var binderProcessor = _binderFactory.Create(labels);
 
@@ -75,6 +79,9 @@ public class BinderService(
         var entities = await this.Repo.FindAsync(CollectionNameConstants.BINDERS, filter);
 
         var data = this.Mapper.Map<List<BinderDto>>(entities);
+        // Bundle processing authorizes fresh key documents and replaces stale documents before using them.
+        if (data.Count > 0 && !(forBundleProcessing && binderProcessor is KeyDocumentsBinderProcessor))
+            await binderProcessor.AuthorizeExistingContentAsync();
 
         return OperationResult<List<BinderDto>>.Success(data);
     }
@@ -118,7 +125,7 @@ public class BinderService(
 
             return await base.AddAsync(binderProcessor.Binder);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not CourtFileDeniedException)
         {
             this.Logger.LogError(ex, "Something went wrong while adding a binder: {Error}", ex.Message);
             return OperationResult<BinderDto>.Failure("Something went wrong while adding the binder.");
@@ -148,7 +155,7 @@ public class BinderService(
 
             return await base.UpdateAsync(binderProcessor.Binder);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not CourtFileDeniedException)
         {
             this.Logger.LogError(ex, "Something went wrong while updating a binder: {Error}", ex.Message);
             return OperationResult<BinderDto>.Failure("Something went wrong while updating the binder.");
@@ -166,7 +173,7 @@ public class BinderService(
         var binderProcessor = _binderFactory.Create(binderToDelete);
 
         // Ensure that current user can only delete his own binder
-        var processorValidation = await binderProcessor.ValidateAsync();
+        var processorValidation = await binderProcessor.ValidateForDeletionAsync();
         if (!processorValidation.Succeeded)
         {
             return OperationResult<BinderDto>.Failure([.. processorValidation.Errors]);
@@ -238,7 +245,7 @@ public class BinderService(
                 PdfResponse = response
             });
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not CourtFileDeniedException)
         {
             this.Logger.LogError(ex, "Something went wrong during the document bundling/merging process: {Error}", ex.Message);
             return OperationResult<DocumentBundleResponse>.Failure("Something went wrong during the document bundling/merging process.");
@@ -297,7 +304,7 @@ public class BinderService(
         foreach (var context in contexts)
         {
             // See if binder(s) already exists for the given context
-            var bindersResult = await GetByLabels(context);
+            var bindersResult = await GetByLabels(context, forBundleProcessing: true);
             if (!bindersResult.Succeeded)
             {
                 Logger.LogWarning("Failed to get binder(s) for the current context: {Error}", string.Join(",", bindersResult.Errors));
@@ -324,7 +331,7 @@ public class BinderService(
         foreach (var context in contexts)
         {
             // See if binder(s) already exists for the given context
-            var bindersResult = await GetByLabels(context);
+            var bindersResult = await GetByLabels(context, forBundleProcessing: true);
             if (!bindersResult.Succeeded)
             {
                 Logger.LogWarning("Failed to get binder(s) for the current context: {Error}", string.Join(",", bindersResult.Errors));

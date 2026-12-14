@@ -1,42 +1,24 @@
 using System;
 using System.IO;
-using System.Security.Claims;
 using System.Threading.Tasks;
-using JCCommon.Clients.FileServices;
-using Microsoft.Extensions.Configuration;
-using Newtonsoft.Json.Serialization;
 using Scv.Api.Constants;
-using Scv.Core.ContractResolver;
+using Scv.Api.Services.Files;
 using Scv.Core.Helpers;
-using Scv.Core.Helpers.Extensions;
 using Scv.Models.Document;
 
 namespace Scv.Api.Documents.Strategies;
 
-public class CourtSummaryReportStrategy : IDocumentStrategy
+public class CourtSummaryReportStrategy(Func<FilesService> getFilesService) : IDocumentStrategy
 {
-    private readonly FileServicesClient _filesClient;
-    private readonly ClaimsPrincipal _currentUser;
-    private readonly IConfiguration _configuration;
-
-    public CourtSummaryReportStrategy(IConfiguration configuration, FileServicesClient filesClient, ClaimsPrincipal currentUser)
-    {
-        _filesClient = filesClient;
-        _filesClient.JsonSerializerSettings.ContractResolver = new SafeContractResolver { NamingStrategy = new CamelCaseNamingStrategy() };
-        _currentUser = currentUser;
-        _configuration = configuration;
-    }
-
     public DocumentType Type => DocumentType.CourtSummary;
 
     public async Task<MemoryStream> Invoke(PdfDocumentRequestDetails documentRequest)
     {
-        var documentResponse = await _filesClient.FilesCivilCourtsummaryreportAsync(
-            _currentUser.AgencyCode(),
-            _currentUser.ParticipantId(),
-            _configuration.GetNonEmptyValue("Request:ApplicationCd"),
+        var documentResponse = await getFilesService().Civil.CourtSummaryReportAsync(
             documentRequest.AppearanceId,
-            JustinReportName.CEISR035);
+            JustinReportName.CEISR035,
+            documentRequest.FileId,
+            requireUserCredentials: true);
 
         var reportContent = documentResponse?.ReportContent;
         if (!DocumentHelper.IsPdfOrWordDocumentBase64(reportContent))

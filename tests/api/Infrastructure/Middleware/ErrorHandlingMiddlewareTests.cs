@@ -9,6 +9,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Moq;
 using Scv.Api.Infrastructure.Middleware;
+using Scv.Api.Services.Files;
 using Scv.Core.Exceptions;
 using Xunit;
 
@@ -16,6 +17,22 @@ namespace tests.api.Infrastructure.Middleware;
 
 public class ErrorHandlingMiddlewareTests
 {
+    [Fact]
+    public async Task Invoke_CourtFileDenial_ReturnsForbidden()
+    {
+        var middleware = new ErrorHandlingMiddleware(
+            _ => Task.FromException(new CourtFileDeniedException()),
+            Mock.Of<IWebHostEnvironment>(),
+            Mock.Of<ILogger<ErrorHandlingMiddleware>>(),
+            Options.Create(new JsonOptions()));
+        var context = new DefaultHttpContext();
+        context.Response.Body = new MemoryStream();
+
+        await middleware.Invoke(context, null);
+
+        Assert.Equal(StatusCodes.Status403Forbidden, context.Response.StatusCode);
+    }
+
     [Theory]
     [InlineData(typeof(UnsupportedDocumentFormatException), StatusCodes.Status415UnsupportedMediaType, DocumentConversionErrorCodes.FormatUnsupported)]
     [InlineData(typeof(UnprocessableDocumentException), StatusCodes.Status422UnprocessableEntity, DocumentConversionErrorCodes.ConversionFailed)]

@@ -8,6 +8,7 @@
     :search="search"
     :group-by
     :return-object="true"
+    :item-selectable="canOpenCase"
     show-expand
     show-select
     items-per-page="100"
@@ -16,18 +17,20 @@
     <template
       v-slot:[`item.data-table-expand`]="{
         internalItem,
+        item,
         isExpanded,
         toggleExpand,
       }"
     >
       <v-icon
+        v-if="canOpenCase(item)"
         color="primary"
         :icon="isExpanded(internalItem) ? mdiChevronUp : mdiChevronDown"
         @click="toggleExpand(internalItem)"
       />
     </template>
     <template v-slot:[`expanded-row`]="{ columns, item }">
-      <tr class="expanded">
+      <tr v-if="canOpenCase(item)" class="expanded">
         <td :colspan="columns.length">
           <CourtListCriminalDetails
             v-if="item.courtDivisionCd === DivisionEnum.R"
@@ -47,9 +50,14 @@
       </tr>
     </template>
     <template #[`item.accusedNm`]="{ item, value }">
-      <a href="#" @click.prevent="viewCaseDetails([item])">
+      <a
+        v-if="canOpenCase(item)"
+        href="#"
+        @click.prevent="viewCaseDetails([item])"
+      >
         {{ value }}
       </a>
+      <span v-else>{{ value }}</span>
     </template>
     <template
       v-slot:[`group-header`]="{ item, columns, isGroupOpen, toggleGroup }"
@@ -195,6 +203,7 @@
   } from '@/types/common';
   import { CourtListAppearance } from '@/types/courtlist';
   import { BinderRequest } from '@/types/DocumentBundleRequest';
+  import { isProhibitedCourtLevel } from '@/utils/courtFileAccess';
   import { hoursMinsFormatter } from '@/utils/dateUtils';
   import {
     getCourtClassLabel,
@@ -211,7 +220,7 @@
     mdiNotebookOutline,
     mdiTrashCanOutline,
   } from '@mdi/js';
-  import { computed, ref } from 'vue';
+  import { computed, ref, watchEffect } from 'vue';
 
   const emit = defineEmits<{
     (
@@ -237,6 +246,7 @@
 
   const props = defineProps<{
     data: CourtListAppearance[];
+    allAppearances?: CourtListAppearance[];
     search: string;
   }>();
 
@@ -270,6 +280,56 @@
         return aOrder - bOrder;
       })
   );
+
+  const canOpenCase = (item: CourtListAppearance) =>
+    !isProhibitedCourtLevel(item.courtLevelCd);
+  const getAllowedAppearances = (appearances: CourtListAppearance[]) => {
+    const allAppearances = props.allAppearances ?? props.data;
+    return appearances.filter((item) => {
+      if (!canOpenCase(item)) return false;
+
+      const pcssMatches = item.pcssAppearanceId
+        ? allAppearances.filter(
+            (appearance) =>
+              appearance.courtDivisionCd === item.courtDivisionCd &&
+              appearance.pcssAppearanceId === item.pcssAppearanceId
+          )
+        : [];
+      if (pcssMatches.length) return pcssMatches.some(canOpenCase);
+
+      const isCriminal = item.courtDivisionCd === DivisionEnum.R;
+      const fileId = isCriminal ? item.justinNo : item.physicalFileId;
+      if (
+        !item.appearanceId?.trim() ||
+        !fileId?.trim() ||
+        (isCriminal && !item.profPartId?.trim())
+      ) {
+        return true;
+      }
+
+      const matches = allAppearances.filter(
+        (appearance) =>
+          appearance.courtDivisionCd === item.courtDivisionCd &&
+          (!item.pcssAppearanceId || !appearance.pcssAppearanceId) &&
+          appearance.appearanceId === item.appearanceId &&
+          (isCriminal
+            ? appearance.justinNo === fileId &&
+              appearance.profPartId === item.profPartId
+            : appearance.physicalFileId === fileId)
+      );
+
+      // Conflicting classifications on a shared case-system identifier are inconclusive.
+      return matches.length === 0 || matches.some(canOpenCase);
+    });
+  };
+
+  watchEffect(() => {
+    const current = getAllowedAppearances(selected.value);
+    if (current.length !== selected.value.length) {
+      selected.value = current;
+    }
+  });
+
   const courtFileSearchStore = useCourtFileSearchStore();
   const headers = ref([
     { key: 'data-table-expand' },
@@ -415,11 +475,12 @@
     appearances: CourtListAppearance[],
     categories: string[]
   ) => {
-    if (appearances.length === 0) {
+    const allowed = getAllowedAppearances(appearances);
+    if (allowed.length === 0) {
       return;
     }
 
-    shared.openCourtListCriminalBundle(appearances, categories);
+    shared.openCourtListCriminalBundle(allowed, categories);
   };
 
   const handleViewJudicialBinders = (binders: BinderRequest[]) => {
@@ -431,11 +492,12 @@
   };
 
   const viewCaseDetails = (selectedItems: CourtListAppearance[]) => {
-    if (selectedItems.length === 0) {
+    const allowed = getAllowedAppearances(selectedItems);
+    if (allowed.length === 0) {
       return;
     }
 
-    const { justinNo, physicalFileId, courtDivisionCd } = selectedItems[0];
+    const { justinNo, physicalFileId, courtDivisionCd } = allowed[0];
 
     // User can only view case details of the same class which means the same division as well.
     const isCriminal = courtDivisionCd === DivisionEnum.R;
@@ -447,15 +509,13 @@
     // Make a list of unique key (justinNo or physicalFileId) - value (file number) pairs
     const files = Array.from(
       new Map(
-        selectedItems.map(
-          ({ justinNo, physicalFileId, aslCourtFileNumber }) => [
-            isCriminal ? justinNo : physicalFileId,
-            {
-              key: isCriminal ? justinNo : physicalFileId,
-              value: aslCourtFileNumber,
-            },
-          ]
-        )
+        allowed.map(({ justinNo, physicalFileId, aslCourtFileNumber }) => [
+          isCriminal ? justinNo : physicalFileId,
+          {
+            key: isCriminal ? justinNo : physicalFileId,
+            value: aslCourtFileNumber,
+          },
+        ])
       ).values()
     ) as KeyValueInfo[];
 

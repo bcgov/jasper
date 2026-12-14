@@ -73,7 +73,7 @@
             :items-per-page="-1"
           >
             <template v-slot:[`item.relativeDirectory`]="{ value }">
-              <TruncatedText v-if="value" :text="value" max-width="250px" />
+              <TruncatedText v-if="value" :text="value" max-width="350px" />
             </template>
             <template v-slot:[`item.fileName`]="{ item }">
               <a

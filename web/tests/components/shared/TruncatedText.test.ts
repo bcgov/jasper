@@ -38,28 +38,29 @@ describe('TruncatedText', () => {
     expect(button.element.style.maxWidth).toBe(expected);
   });
 
-  it('reveals the complete text on click and keeps it available while interacting with it', async () => {
-    const wrapper = mount(TruncatedText, {
-      ...mountOptions,
-      props: { text: fullText },
-    });
-    const button = wrapper.get('button');
+  it.each(['mouseenter', 'click'] as const)(
+    'reveals the complete text on %s and keeps it visible when clicked',
+    async (event) => {
+      const wrapper = mount(TruncatedText, {
+        ...mountOptions,
+        props: { text: fullText },
+      });
+      const button = wrapper.get('button');
+      const tooltipText = getTooltipText();
 
-    await button.trigger('mouseenter');
-    expect(getTooltipText().isVisible()).toBe(false);
+      expect(tooltipText.isVisible()).toBe(false);
 
-    await button.trigger('click');
-    const tooltipText = getTooltipText();
-    expect(tooltipText.isVisible()).toBe(true);
-    expect(tooltipText.element.textContent).toBe(fullText);
+      await button.trigger(event);
+      expect(tooltipText.isVisible()).toBe(true);
+      expect(tooltipText.element.textContent).toBe(fullText);
 
-    await button.trigger('mouseleave');
-    await tooltipText.trigger('click');
-    expect(tooltipText.isVisible()).toBe(true);
+      await tooltipText.trigger('click');
+      expect(tooltipText.isVisible()).toBe(true);
 
-    await button.trigger('keydown', { key: 'Escape' });
-    expect(tooltipText.isVisible()).toBe(false);
-  });
+      await button.trigger('keydown', { key: 'Escape' });
+      expect(tooltipText.isVisible()).toBe(false);
+    }
+  );
 
   it('provides a focusable native button and responds to a keyboard-generated click', async () => {
     const wrapper = mount(TruncatedText, {

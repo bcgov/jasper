@@ -439,7 +439,7 @@ namespace Scv.Api.Services.Files
         {
             var detail = await GetFileDetailsAsync(fileId);
             ValidUserHelper.CheckIfValidUser(detail?.ResponseMessageTxt);
-            if (detail?.PhysicalFileId != fileId)
+            if (detail == null || detail.PhysicalFileId != fileId)
                 return false;
 
             // Ordinary civil viewers and bundles send document IDs. FileServices also documents
@@ -449,7 +449,8 @@ namespace Scv.Api.Services.Files
                 return true;
 
             var content = await GetFileContentAsync(fileId);
-            var file = content?.CivilFile?.FirstOrDefault(candidate => candidate?.PhysicalFileID == fileId &&
+            var file = content?.CivilFile?.FirstOrDefault(candidate => candidate != null &&
+                candidate.PhysicalFileID == fileId &&
                 candidate.Document?.Any(doc => doc?.DocumentId == documentId || doc?.ImageId == documentId) == true);
             if (file == null)
                 return false;

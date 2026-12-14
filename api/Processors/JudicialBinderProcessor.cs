@@ -49,11 +49,7 @@ public class JudicialBinderProcessor : BinderProcessorBase
         await base.PreProcessAsync();
 
         var fileId = this.Binder.Labels.GetValue(LabelConstants.PHYSICAL_FILE_ID);
-        var fileDetail = await _filesClient.FilesCivilGetAsync(
-            this.CurrentUser.AgencyCode(),
-            this.CurrentUser.ParticipantId(),
-            _configuration.GetNonEmptyValue("Request:ApplicationCd"),
-            fileId);
+        var fileDetail = await GetAuthorizedFileDetailAsync(fileId);
 
         // Add labels specific to Judicial Binder
         Binder.Labels.Add(LabelConstants.COURT_CLASS_CD, fileDetail.CourtClassCd.ToString());
@@ -95,13 +91,27 @@ public class JudicialBinderProcessor : BinderProcessorBase
 
             return OperationResult.Success();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not CourtFileDeniedException)
         {
             return OperationResult.Failure($"Error processing binder: {ex.Message}");
         }
     }
 
-    public override async Task<OperationResult> ValidateAsync()
+    public override Task<OperationResult> ValidateAsync() => ValidateAsync(forDeletion: false);
+
+    public override Task<OperationResult> ValidateForDeletionAsync() => ValidateAsync(forDeletion: true);
+
+    private Task<CivilFileDetailResponse> GetAuthorizedFileDetailAsync(string fileId) =>
+        CourtFileAccess.GetAuthorizedAsync(() => GetFileDetailAsync(fileId), detail => CourtFileAccess.ToCourtLevel(detail.CourtLevelCd));
+
+    private Task<CivilFileDetailResponse> GetFileDetailAsync(string fileId) =>
+        _filesClient.FilesCivilGetAsync(
+            this.CurrentUser.AgencyCode(),
+            this.CurrentUser.ParticipantId(),
+            _configuration.GetNonEmptyValue("Request:ApplicationCd"),
+            fileId);
+
+    private async Task<OperationResult> ValidateAsync(bool forDeletion)
     {
         var result = await base.ValidateAsync();
         if (!result.Succeeded)
@@ -120,12 +130,7 @@ public class JudicialBinderProcessor : BinderProcessorBase
         }
 
         var fileId = this.Binder.Labels.GetValue(LabelConstants.PHYSICAL_FILE_ID);
-        var fileDetail = await _filesClient.FilesCivilGetAsync(
-            this.CurrentUser.AgencyCode(),
-            this.CurrentUser.ParticipantId(),
-            _configuration.GetNonEmptyValue("Request:ApplicationCd"),
-            fileId);
-
+        var fileDetail = forDeletion ? await GetFileDetailAsync(fileId) : await GetAuthorizedFileDetailAsync(fileId);
         var courtSummaryIds = fileDetail.Appearance.Select(a => a.AppearanceId);
         var civilDocIds = fileDetail.Document.Select(d => d.CivilDocumentId);
         var referenceDocIds = fileDetail.ReferenceDocument.Select(r => r.ReferenceDocumentId);
@@ -137,46 +142,23 @@ public class JudicialBinderProcessor : BinderProcessorBase
         {
             try
             {
-                var transcriptsResponse = await _darsService.GetCompletedDocuments(
-                    physicalFileId: fileId,
-                    mdocJustinNo: null,
-                    returnChildRecords: true);
-
-                if (transcriptsResponse == null)
+                var parsedTranscripts = transcriptDocs.Select(ParseTranscriptId).ToList();
+                var completedTranscripts = forDeletion
+                    ? await _darsService.GetBinderTranscriptIdsForDeletion(fileId)
+                    : await _darsService.GetAuthorizedBinderTranscriptIds(fileId, parsedTranscripts
+                        .Where(transcript => transcript.Error == null).Select(transcript => transcript.Id).ToHashSet());
+                if (completedTranscripts == null)
                 {
                     errors.Add("Unable to retrieve transcripts for validation.");
                 }
                 else
                 {
-                    var completedTranscripts = transcriptsResponse.ToList();
-
-                    foreach (var transcriptDoc in transcriptDocs)
+                    foreach (var (id, error) in parsedTranscripts)
                     {
-                        if (string.IsNullOrWhiteSpace(transcriptDoc.OrderId))
-                        {
-                            errors.Add($"Transcript document {transcriptDoc.DocumentId} is missing OrderId.");
-                            continue;
-                        }
-
-                        if (!int.TryParse(transcriptDoc.OrderId, out var orderId))
-                        {
-                            errors.Add($"Invalid OrderId format for transcript document {transcriptDoc.DocumentId}.");
-                            continue;
-                        }
-
-                        if (!int.TryParse(transcriptDoc.DocumentId, out var transcriptId))
-                        {
-                            errors.Add($"Invalid DocumentId format for transcript {transcriptDoc.DocumentId}.");
-                            continue;
-                        }
-
-                        var matchingTranscript = completedTranscripts.FirstOrDefault(t =>
-                            t.OrderId == orderId && t.Id == transcriptId);
-
-                        if (matchingTranscript == null)
-                        {
-                            errors.Add($"Transcript with OrderId {orderId} and DocumentId {transcriptId} not found in completed transcripts.");
-                        }
+                        if (error != null)
+                            errors.Add(error);
+                        else if (!completedTranscripts.Contains(id))
+                            errors.Add($"Transcript with OrderId {id.OrderId} and DocumentId {id.DocumentId} not found in completed transcripts.");
                     }
                 }
             }
@@ -201,5 +183,19 @@ public class JudicialBinderProcessor : BinderProcessorBase
         return errors.Count != 0
             ? OperationResult.Failure([.. errors])
             : OperationResult.Success();
+    }
+
+    private static ((int OrderId, int DocumentId) Id, string Error) ParseTranscriptId(BinderDocumentDto transcript)
+    {
+        if (string.IsNullOrWhiteSpace(transcript.OrderId))
+            return (default, $"Transcript document {transcript.DocumentId} is missing OrderId.");
+
+        if (!int.TryParse(transcript.OrderId, out var orderId))
+            return (default, $"Invalid OrderId format for transcript document {transcript.DocumentId}.");
+
+        if (!int.TryParse(transcript.DocumentId, out var documentId))
+            return (default, $"Invalid DocumentId format for transcript {transcript.DocumentId}.");
+
+        return ((orderId, documentId), null);
     }
 }

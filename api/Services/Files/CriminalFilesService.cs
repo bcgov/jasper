@@ -11,6 +11,7 @@ using Newtonsoft.Json.Serialization;
 using Scv.Api.Documents;
 using Scv.Api.Models.Criminal.AppearanceDetail;
 using Scv.Core.ContractResolver;
+using Scv.Core.Helpers;
 using Scv.Core.Helpers.Extensions;
 using Scv.Db.Models;
 using Scv.Models.Criminal.AppearanceDetail;
@@ -80,12 +81,15 @@ namespace Scv.Api.Services.Files
 
             // CourtLevel = "S"  Supreme court data, CourtLevel = "P" - Province.
             // Only Provincial files can be accessed in JASPER
-            return await _filesClient.FilesCriminalGetAsync(_requestAgencyIdentifierId,
+            var response = await _filesClient.FilesCriminalGetAsync(_requestAgencyIdentifierId,
                 _requestPartId, _applicationCode, fcq.SearchMode, fcq.FileHomeAgencyId, fcq.FileNumberTxt,
                 fcq.FilePrefixTxt, fcq.FilePermissions, fcq.FileSuffixNo, fcq.MdocRefTypeCode, fcq.CourtClass,
                 CourtLevelCd.P, fcq.NameSearchTypeCd, fcq.LastName, fcq.OrgName, fcq.GivenName,
                 fcq.Birth?.ToString("yyyy-MM-dd"), fcq.SearchByCrownPartId, fcq.SearchByCrownActiveOnly,
                 fcq.SearchByCrownFileDesignation, fcq.MdocJustinNoSet, fcq.PhysicalFileIdSet);
+
+            // The upstream court level filter is not relied upon; prohibited rows are removed here.
+            return CourtFileAccess.ExcludeProhibitedFiles(response);
         }
 
         public async Task<List<RedactedCriminalFileDetailResponse>> GetFilesByAgencyIdCodeAndFileNumberText(string location,
@@ -125,7 +129,9 @@ namespace Scv.Api.Services.Files
             }
 
             var fileDetailResponses = await fileDetailTasks.WhenAll();
-            fileDetails = fileDetailResponses.SelectToList(fdr => _mapper.Map<RedactedCriminalFileDetailResponse>(fdr));
+            fileDetails = fileDetailResponses
+                .Where(fdr => fdr == null || CourtFileAccess.IsAllowed(CourtFileAccess.ToCourtLevel(fdr.CourtLevelCd)))
+                .SelectToList(fdr => _mapper.Map<RedactedCriminalFileDetailResponse>(fdr));
 
             foreach (var fileDetail in fileDetails)
                 fileDetail.NextApprDt = fileIdAndAppearanceDate.First(fa => fa.MdocJustinNo == fileDetail.JustinNo)
@@ -208,18 +214,26 @@ namespace Scv.Api.Services.Files
 
         public async Task<CriminalAppearanceDetail> AppearanceDetailAsync(string fileId, string appearanceId, string partId)
         {
-            async Task<CriminalFileDetailResponse> FileDetails() => await _filesClient.FilesCriminalGetAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, fileId);
             async Task<CriminalFileAppearances> Appearances() => await PopulateDetailsAppearancesAsync(fileId, FutureYN.Y, HistoryYN.Y);
             async Task<CriminalFileAppearanceCountResponse> AppearanceCounts() => await _filesClient.FilesCriminalAppearanceCountsAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, appearanceId);
             async Task<CriminalFileAppearanceApprMethodResponse> AppearanceMethods() => await _filesClient.FilesCriminalAppearanceAppearancemethodsAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, appearanceId);
 
             var appearancesTask = _cache.GetOrAddAsync($"CriminalAppearancesFull-{fileId}-{_requestAgencyIdentifierId}", Appearances);
-            var fileDetailTask = _cache.GetOrAddAsync($"CriminalFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails);
+            var fileDetailTask = GetFileDetailsAsync(fileId);
             var appearanceCountTask = _cache.GetOrAddAsync($"CriminalAppearanceCounts-{fileId}-{appearanceId}-{_requestAgencyIdentifierId}", AppearanceCounts);
             var appearanceMethodsTask = _cache.GetOrAddAsync($"CriminalAppearanceMethods-{fileId}-{appearanceId}-{_requestAgencyIdentifierId}", AppearanceMethods);
 
             // Wait for critical data needed for validation
-            await Task.WhenAll(appearancesTask, fileDetailTask);
+            var retrieval = Task.WhenAll(appearancesTask, fileDetailTask);
+            try
+            {
+                await retrieval;
+            }
+            catch
+            {
+                CourtFileAccess.RethrowDenial(retrieval.Exception);
+                throw;
+            }
 
             var appearances = appearancesTask.Result;
             var fileDetail = fileDetailTask.Result;
@@ -293,10 +307,7 @@ namespace Scv.Api.Services.Files
 
         public async Task<CriminalAppearanceDocuments> AppearanceDetailDocuments(string fileId, string partId)
         {
-            async Task<CriminalFileContent> FileContent() => await _filesClient.FilesCriminalFilecontentAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, null, null, null, null, fileId);
-
-            var fileContent = await _cache.GetOrAddAsync($"CriminalFileContent-{fileId}-{_requestAgencyIdentifierId}", FileContent);
-            var accusedFile = fileContent?.AccusedFile?.FirstOrDefault(af => af.MdocJustinNo == fileId && af.PartId == partId);
+            var accusedFile = await GetAuthorizedAccusedFileAsync(fileId, partId);
 
             if (accusedFile == null)
                 return null;
@@ -307,6 +318,17 @@ namespace Scv.Api.Services.Files
             {
                 Documents = documentsResult,
             };
+        }
+
+        internal Task<CfcAccusedFile> GetAuthorizedAccusedFileAsync(string fileId, string partId)
+        {
+            if (string.IsNullOrWhiteSpace(fileId) || string.IsNullOrWhiteSpace(partId))
+                return Task.FromResult<CfcAccusedFile>(null);
+
+            return CourtFileAccess.GetAuthorizedAsync(
+                async () => (await GetFileContentAsync(fileId))?.AccusedFile
+                    ?.FirstOrDefault(af => af != null && af.MdocJustinNo == fileId && af.PartId == partId),
+                af => CourtFileAccess.ToCourtLevel(af.CourtLevelCd));
         }
 
         #endregion
@@ -536,10 +558,30 @@ namespace Scv.Api.Services.Files
             return crownWitnesses;
         }
 
+        internal async Task<bool> HasDocumentAsync(string fileId, string documentId)
+        {
+            var detail = await GetFileDetailsAsync(fileId);
+            ValidUserHelper.CheckIfValidUser(detail?.ResponseMessageTxt);
+            if (detail?.JustinNo != fileId)
+                return false;
+
+            var content = await GetFileContentAsync(fileId);
+            var accusedFiles = content?.AccusedFile?.Where(file => file?.MdocJustinNo == fileId).ToList() ?? [];
+            if (!accusedFiles.Any(file => file.Document?.Any(doc => doc?.ImageId == documentId) == true))
+                return false;
+
+            foreach (var file in accusedFiles)
+                CourtFileAccess.EnsureAllowed(CourtFileAccess.ToCourtLevel(file.CourtLevelCd));
+
+            return true;
+        }
+
         private Task<CriminalFileDetailResponse> GetFileDetailsAsync(string fileId)
         {
             async Task<CriminalFileDetailResponse> FileDetails() => await _filesClient.FilesCriminalGetAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, fileId);
-            return _cache.GetOrAddAsync($"CriminalFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails);
+            return CourtFileAccess.GetAuthorizedAsync(
+                () => _cache.GetOrAddAsync($"CriminalFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails),
+                detail => CourtFileAccess.ToCourtLevel(detail.CourtLevelCd));
         }
 
         private Task<CriminalFileContent> GetFileContentAsync(string fileId)
@@ -649,6 +691,8 @@ namespace Scv.Api.Services.Files
 
         public async Task<RopResponse> RecordOfProceedingsAsync(string partId, string profSequenceNumber, CourtLevelCd courtLevelCode, CourtClassCd courtClassCode)
         {
+            CourtFileAccess.EnsureRecordOfProceedingsSelectorAllowed(courtLevelCode);
+
             return await _filesClient.FilesRecordOfProceedingsAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, partId, profSequenceNumber, courtLevelCode, courtClassCode);
         }
 

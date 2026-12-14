@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Security.Claims;
 using FluentValidation;
 using JCCommon.Clients.FileServices;
-using LazyCache;
 using MapsterMapper;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -27,7 +26,6 @@ public class BinderFactory(
     ClaimsPrincipal currentUser,
     ILogger<BinderFactory> logger,
     IValidator<BinderDto> basicValidator,
-    IAppCache cache,
     IConfiguration configuration,
     IDocumentConverter documentConverter,
     IMapper mapper,
@@ -38,7 +36,6 @@ public class BinderFactory(
     private readonly ClaimsPrincipal _currentUser = currentUser;
     private readonly ILogger<BinderFactory> _logger = logger;
     private readonly IValidator<BinderDto> _basicValidator = basicValidator;
-    private readonly IAppCache _cache = cache;
     private readonly IConfiguration _configuration = configuration;
     private readonly IDocumentConverter _documentConverter = documentConverter;
     private readonly IMapper _mapper = mapper;
@@ -80,11 +77,10 @@ public class BinderFactory(
             case CourtClassCd.Y:
             case CourtClassCd.T:
                 return new KeyDocumentsBinderProcessor(
-                    _filesClient,
+                    _fileService.Criminal,
                     _currentUser,
                     _basicValidator,
                     dto,
-                    _cache,
                     _logger,
                     _configuration,
                     _documentConverter,

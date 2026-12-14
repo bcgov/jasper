@@ -3,13 +3,15 @@ using System.IO;
 using System.Threading.Tasks;
 using DARSCommon.Clients.TranscriptsServices;
 using Microsoft.Extensions.Logging;
+using Scv.Api.Services;
 using Scv.Models.Document;
 
 namespace Scv.Api.Documents.Strategies;
 
 public class TranscriptStrategy(
     TranscriptsServicesClient transcriptsClient,
-    ILogger<TranscriptStrategy> logger) : IDocumentStrategy
+    ILogger<TranscriptStrategy> logger,
+    Func<IDarsService> getDarsService) : IDocumentStrategy
 {
     private readonly TranscriptsServicesClient _transcriptsClient = transcriptsClient;
     private readonly ILogger<TranscriptStrategy> _logger = logger;
@@ -20,6 +22,8 @@ public class TranscriptStrategy(
     {
         ArgumentNullException.ThrowIfNull(documentRequest.OrderId);
         ArgumentNullException.ThrowIfNull(documentRequest.DocumentId);
+
+        await getDarsService().AuthorizeTranscriptAttachmentAsync(documentRequest.OrderId, documentRequest.DocumentId);
 
         _logger.LogInformation(
             "Fetching transcript attachment - OrderId: {OrderId}, DocumentId: {DocumentId}",

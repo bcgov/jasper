@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading.Tasks;
 using Bogus;
 using Hangfire;
+using JCCommon.Clients.FileServices;
 using LazyCache;
 using LazyCache.Providers;
 using Mapster;
@@ -23,6 +24,7 @@ using Scv.Api.Documents.Parsers.Models;
 using Scv.Api.Infrastructure.Mappings;
 using Scv.Api.Jobs;
 using Scv.Api.Services;
+using Scv.Core.Exceptions;
 using Scv.Core.Infrastructure;
 using Scv.Models;
 using tests.api.Fixtures;
@@ -421,6 +423,66 @@ public class SyncAssignedCasesJobTests
         Assert.NotNull(capturedCases);
         Assert.Single(capturedCases);
         Assert.Contains("and 1 other(s)", capturedCases[0].StyleOfCause);
+    }
+
+    [Fact]
+    public async Task Execute_WhenFileEnrichmentIsNotAuthorized_PreservesAssignedCaseScheduling()
+    {
+        _filesServiceFixture.Reset();
+        SetupBasicMocks();
+        SetupNoReservedJudgements();
+
+        const string fileId = "12345";
+        var scheduledCase = new Case
+        {
+            PhysicalFileId = 12345,
+            CourtClassCd = "C",
+            FileNumberTxt = "67890",
+            StyleOfCause = "Scheduled style of cause",
+            NextApprId = 54321,
+            LastApprDt = "05-Jan-2026",
+            NextApprDt = "12-Jan-2026",
+            NextApprReason = "OTH",
+            JudgeId = 42,
+            ProfPartId = 222,
+            CaseAgeDays = 7,
+            Participants = []
+        };
+        _mockJcServiceClient.Setup(c => c.GetUpcomingSeizedAssignedCasesAsync(It.IsAny<string>(), It.IsAny<string>()))
+            .ReturnsAsync([]);
+        _mockJcServiceClient.Setup(c => c.GetUpcomingSeizedAssignedCasesAsync(scheduledCase.NextApprReason, CaseService.ASSIGNED_RESTRICTION_CD))
+            .ReturnsAsync([scheduledCase]);
+
+        var client = _filesServiceFixture.MockFileServicesClient;
+        client.Setup(c => c.FilesCivilGetAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), fileId))
+            .ThrowsAsync(new NotAuthorizedException());
+        client.Setup(c => c.FilesCivilFilecontentAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), null, null, null, null, fileId))
+            .ReturnsAsync((CivilFileContent)null);
+        client.Setup(c => c.FilesCivilAppearancesAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), FutureYN.Y, HistoryYN.Y, fileId))
+            .ReturnsAsync((CivilFileAppearancesResponse)null);
+
+        List<CaseDto> savedCases = null;
+        _mockCaseService.Setup(s => s.ReplaceAllAssignedCasesAsync(It.IsAny<List<CaseDto>>()))
+            .Callback<List<CaseDto>>(cases => savedCases = cases)
+            .ReturnsAsync(OperationResult.Success());
+
+        await _job.Execute();
+
+        client.Verify(c => c.FilesCivilGetAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), fileId), Times.Once);
+        Assert.NotNull(savedCases);
+        var savedCase = Assert.Single(savedCases);
+        Assert.Equal(fileId, savedCase.PhysicalFileId);
+        Assert.Equal(scheduledCase.CourtClassCd, savedCase.CourtClass);
+        Assert.Equal(scheduledCase.FileNumberTxt, savedCase.CourtFileNumber);
+        Assert.Equal(scheduledCase.StyleOfCause, savedCase.StyleOfCause);
+        Assert.Equal("54321", savedCase.AppearanceId);
+        Assert.Equal(new DateTime(2026, 1, 5), savedCase.AppearanceDate);
+        Assert.Equal(scheduledCase.NextApprDt, savedCase.DueDate);
+        Assert.Equal(scheduledCase.NextApprReason, savedCase.Reason);
+        Assert.Equal(scheduledCase.JudgeId, savedCase.JudgeId);
+        Assert.Equal("222", savedCase.PartId);
+        Assert.Equal(7, savedCase.AgeInDays);
+        Assert.Equal(CaseService.ASSIGNED_RESTRICTION_CD, savedCase.RestrictionCode);
     }
 
     [Fact]

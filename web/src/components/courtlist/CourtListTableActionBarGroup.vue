@@ -69,6 +69,7 @@
 <script setup lang="ts">
   import ActionBar from '@/components/shared/table/ActionBar.vue';
   import { CourtListAppearance } from '@/types/courtlist';
+  import { isProhibitedCourtLevel } from '@/utils/courtFileAccess';
   import { getCourtClassLabel, isCourtClassLabelCriminal } from '@/utils/utils';
   import {
     mdiFileDocumentMultipleOutline,
@@ -77,7 +78,8 @@
   } from '@mdi/js';
   import { computed, inject, ref, watch } from 'vue';
   import { BinderService } from '@/services';
-  import { useCommonStore } from '@/stores';
+  import { useCommonStore, useSnackbarStore } from '@/stores';
+  import { getApiErrorResponse } from '@/types/ApiResponse';
   import { Binder } from '@/types/Binder';
   import { BinderRequest } from '@/types/DocumentBundleRequest';
 
@@ -87,6 +89,7 @@
 
   const binderService = inject<BinderService>('binderService');
   const commonStore = useCommonStore();
+  const snackbarStore = useSnackbarStore();
 
   if (!binderService) {
     throw new Error('Service is undefined.');
@@ -113,8 +116,11 @@
   const binderRequests = ref<Promise<any>[]>([]);
   const binderLoading = computed(() => binderRequests.value.length > 0);
 
+  const getAllowedFiles = (items: CourtListAppearance[]) =>
+    items.filter((item) => !isProhibitedCourtLevel(item.courtLevelCd));
+
   const getCivilFiles = (items: CourtListAppearance[]) =>
-    items.filter(
+    getAllowedFiles(items).filter(
       (item) =>
         !isCourtClassLabelCriminal(getCourtClassLabel(item.courtClassCd)) &&
         item.physicalFileId
@@ -133,18 +139,35 @@
     try {
       const request = binderService
         .getBinders(labels)
-        .then((response) => {
-          const currentCivilFileIds = new Set(
-            getCivilFiles(props.selected).map((file) => file.physicalFileId)
-          );
+        .then(
+          (response) => {
+            const currentCivilFileIds = new Set(
+              getCivilFiles(props.selected).map((file) => file.physicalFileId)
+            );
 
-          if (!currentCivilFileIds.has(physicalFileId)) {
-            return;
+            if (!currentCivilFileIds.has(physicalFileId)) {
+              return;
+            }
+
+            fileBinders.value[physicalFileId] =
+              response.succeeded && response.payload ? response.payload : [];
+          },
+          (error) => {
+            if (getApiErrorResponse(error)?.status !== 403) throw error;
+            if (
+              getCivilFiles(props.selected).some(
+                (file) => file.physicalFileId === physicalFileId
+              )
+            ) {
+              fileBinders.value[physicalFileId] = [];
+              snackbarStore.showSnackbar(
+                'You are not authorized to access this judicial binder.',
+                'error',
+                'Access denied'
+              );
+            }
           }
-
-          fileBinders.value[physicalFileId] =
-            response.succeeded && response.payload ? response.payload : [];
-        })
+        )
         .finally(() => {
           binderRequests.value = binderRequests.value.filter(
             (r) => r !== request
@@ -166,7 +189,7 @@
   const groupedSelections = computed(() => {
     const groups: Record<string, CourtListAppearance[]> = {};
 
-    for (const item of props.selected) {
+    for (const item of getAllowedFiles(props.selected)) {
       const group = getCourtClassLabel(item.courtClassCd);
       if (!groups[group]) {
         groups[group] = [];
@@ -208,7 +231,12 @@
 
       // Fetch for all new items
       for (const appearance of newlySelected) {
-        if (!previousCivilFileIds.has(appearance.physicalFileId)) {
+        if (
+          !previousCivilFileIds.has(appearance.physicalFileId) &&
+          getCivilFiles(props.selected).some(
+            (f) => f.physicalFileId === appearance.physicalFileId
+          )
+        ) {
           emit('unique-civil-file-selected', appearance);
           await fetchBinderCountForAppearance(appearance);
         }
@@ -228,21 +256,25 @@
   });
 
   const onViewApprCaseDetails = (appearances: CourtListAppearance[]) => {
-    emit('view-case-details', appearances);
+    const allowed = getAllowedFiles(appearances);
+    if (allowed.length) emit('view-case-details', allowed);
   };
   const onViewKeyDocuments = (
     appearances: CourtListAppearance[],
     categories: string[]
   ) => {
-    emit('view-key-documents', appearances, categories);
+    const allowed = getAllowedFiles(appearances);
+    if (allowed.length) emit('view-key-documents', allowed, categories);
   };
   const onViewInformations = (
     appearances: CourtListAppearance[],
     categories: string[]
   ) => {
-    emit('view-informations', appearances, categories);
+    const allowed = getAllowedFiles(appearances);
+    if (allowed.length) emit('view-informations', allowed, categories);
   };
   const onViewJudicialBinders = (appearances: CourtListAppearance[]) => {
+    appearances = getAllowedFiles(appearances);
     const fileIds = new Set(appearances.map((a) => a.physicalFileId));
 
     const binderRequests: BinderRequest[] = Object.entries(fileBinders.value)

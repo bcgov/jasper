@@ -71,8 +71,7 @@ namespace Scv.Api.Controllers
         [Route("civil")]
         public async Task<ActionResult<List<RedactedCivilFileDetailResponse>>> GetCivilFileIdsByAgencyIdCodeAndFileNumberText(string location, string fileNumber)
         {
-            var courtLevel = User.IsSupremeUser() ? CourtLevelCd.S : CourtLevelCd.P;
-            var civilFiles = await _civilFilesService.GetFilesByAgencyIdCodeAndFileNumberText(location, fileNumber, courtLevel);
+            var civilFiles = await _civilFilesService.GetFilesByAgencyIdCodeAndFileNumberText(location, fileNumber, CourtLevelCd.P);
             if (civilFiles == null || civilFiles.Count == 0)
                 throw new NotFoundException("Couldn't find civil file with this location and file number.");
 
@@ -98,11 +97,6 @@ namespace Scv.Api.Controllers
             if (User.IsVcUser() && civilFileDetailResponse.SealedYN != "N")
                 return Forbid();
 
-            // CourtLevel = "S"  Supreme court data, CourtLevel = "P" - Province.
-            // Only Provincial files can be accessed in JASPER
-            if (User.IsSupremeUser() && civilFileDetailResponse.CourtLevelCd != CivilFileDetailResponseCourtLevelCd.P)
-                return Forbid();
-
             return Ok(civilFileDetailResponse);
         }
 
@@ -118,11 +112,6 @@ namespace Scv.Api.Controllers
         {
             var civilAppearanceDocuments = await _civilFilesService.DetailedAppearanceDocuments(fileId, appearanceId) ?? throw new NotFoundException("Couldn't find appearance detail with the provided file id and appearance id.");
 
-            // CourtLevel = "S"  Supreme court data, CourtLevel = "P" - Province.
-            // Only Provincial files can be accessed in JASPER
-            if (User.IsSupremeUser() && civilAppearanceDocuments.CourtLevelCd != CivilFileDetailResponseCourtLevelCd.P)
-                return Forbid();
-
             return Ok(civilAppearanceDocuments);
         }
 
@@ -137,9 +126,6 @@ namespace Scv.Api.Controllers
         [Route("civil/{fileId}/appearance/{appearanceId}/party")]
         public async Task<ActionResult<CivilAppearanceDetailParties>> GetCivilAppearanceParty(string fileId, string appearanceId)
         {
-            if (User.IsSupremeUser())
-                return Forbid();
-
             var parties = await _civilFilesService.DetailedAppearanceParties(fileId, appearanceId)
                 ?? throw new NotFoundException("Couldn't find party details with the provided file id and appearance id.");
 
@@ -156,9 +142,6 @@ namespace Scv.Api.Controllers
         [Route("civil/{fileId}/appearance/{appearanceId}/methods")]
         public async Task<ActionResult<CivilAppearanceDetailModel>> GetCivilAppearanceMethods(string fileId, string appearanceId)
         {
-            if (User.IsSupremeUser())
-                return Forbid();
-
             var methods = await _civilFilesService.DetailedAppearanceMethods(fileId, appearanceId)
                 ?? throw new NotFoundException("Couldn't find appearance methods with the provided file id and appearance id.");
 
@@ -176,7 +159,8 @@ namespace Scv.Api.Controllers
         [Route("civil/court-summary-report/{appearanceId}/{fileNameAndExtension}")]
         public async Task<IActionResult> GetCivilCourtSummaryReport(string appearanceId, string fileNameAndExtension, string vcCivilFileId = "")
         {
-            if (User.IsVcUser())
+            var isVcUser = User.IsVcUser();
+            if (isVcUser)
             {
                 //Ensure the user has access to that FileId, and the appearanceId belongs to the FileId.
                 if (!await _vcCivilFileAccessHandler.HasCivilFileAccess(User, vcCivilFileId))
@@ -192,7 +176,7 @@ namespace Scv.Api.Controllers
                     return Forbid();
             }
 
-            var justinReportResponse = await _civilFilesService.CourtSummaryReportAsync(appearanceId, JustinReportName.CEISR035);
+            var justinReportResponse = await _civilFilesService.CourtSummaryReportAsync(appearanceId, JustinReportName.CEISR035, isVcUser ? vcCivilFileId : null);
 
             if (justinReportResponse.ReportContent == null || justinReportResponse.ReportContent.Length <= 0)
                 throw new NotFoundException("Couldn't find CSR with this appearance id.");
@@ -230,8 +214,7 @@ namespace Scv.Api.Controllers
         [Route("criminal")]
         public async Task<ActionResult<List<RedactedCriminalFileDetailResponse>>> GetCriminalFileIdsByAgencyIdCodeAndFileNumberText(string location, string fileNumber)
         {
-            var courtLevel = User.IsSupremeUser() ? CourtLevelCd.S : CourtLevelCd.P;
-            var criminalFiles = await _criminalFilesService.GetFilesByAgencyIdCodeAndFileNumberText(location, fileNumber, courtLevel);
+            var criminalFiles = await _criminalFilesService.GetFilesByAgencyIdCodeAndFileNumberText(location, fileNumber, CourtLevelCd.P);
             if (criminalFiles == null || criminalFiles.Count == 0)
                 throw new NotFoundException("Couldn't find criminal file with this location and file number.");
 
@@ -251,11 +234,6 @@ namespace Scv.Api.Controllers
             if (redactedCriminalFileDetailResponse?.JustinNo == null)
                 throw new NotFoundException("Couldn't find criminal file with this id.");
 
-            // CourtLevel = "S"  Supreme court data, CourtLevel = "P" - Province.
-            // Only Provincial files can be accessed in JASPER
-            if (User.IsSupremeUser() && redactedCriminalFileDetailResponse.CourtLevelCd != CriminalFileDetailResponseCourtLevelCd.P)
-                return Forbid();
-
             return Ok(redactedCriminalFileDetailResponse);
         }
 
@@ -271,9 +249,6 @@ namespace Scv.Api.Controllers
             if (criminalFileOverview?.JustinNo == null)
                 throw new NotFoundException("Couldn't find criminal file with this id.");
 
-            if (User.IsSupremeUser() && criminalFileOverview.CourtLevelCd != CriminalFileDetailResponseCourtLevelCd.P)
-                return Forbid();
-
             return Ok(criminalFileOverview);
         }
 
@@ -288,9 +263,6 @@ namespace Scv.Api.Controllers
             var criminalFileOverview = await _criminalFilesService.FileOverviewAsync(fileId);
             if (criminalFileOverview?.JustinNo == null)
                 throw new NotFoundException("Couldn't find criminal file with this id.");
-
-            if (User.IsSupremeUser() && criminalFileOverview.CourtLevelCd != CriminalFileDetailResponseCourtLevelCd.P)
-                return Forbid();
 
             var appearances = await _criminalFilesService.FileAppearancesAsync(fileId);
             return Ok(appearances);
@@ -308,9 +280,6 @@ namespace Scv.Api.Controllers
             if (criminalFileOverview?.JustinNo == null)
                 throw new NotFoundException("Couldn't find criminal file with this id.");
 
-            if (User.IsSupremeUser() && criminalFileOverview.CourtLevelCd != CriminalFileDetailResponseCourtLevelCd.P)
-                return Forbid();
-
             var participants = await _criminalFilesService.FileParticipantsAsync(fileId);
             return Ok(participants);
         }
@@ -326,9 +295,6 @@ namespace Scv.Api.Controllers
             var criminalFileOverview = await _criminalFilesService.FileOverviewAsync(fileId);
             if (criminalFileOverview?.JustinNo == null)
                 throw new NotFoundException("Couldn't find criminal file with this id.");
-
-            if (User.IsSupremeUser() && criminalFileOverview.CourtLevelCd != CriminalFileDetailResponseCourtLevelCd.P)
-                return Forbid();
 
             var hearingRestrictions = await _criminalFilesService.FileHearingRestrictionsAsync(fileId);
             return Ok(hearingRestrictions);
@@ -348,12 +314,6 @@ namespace Scv.Api.Controllers
             var appearanceDetail = await _criminalFilesService.AppearanceDetailAsync(fileId, appearanceId, partId)
                 ?? throw new NotFoundException("Couldn't find appearance details with the provided parameters.");
 
-            // CourtLevel = "S"  Supreme court data, CourtLevel = "P" - Province.
-            // Only Provincial files can be accessed in JASPER
-            if (User.IsSupremeUser() && appearanceDetail.CourtLevelCd != CriminalFileDetailResponseCourtLevelCd.P)
-                return Forbid();
-
-
             return Ok(appearanceDetail);
         }
 
@@ -369,9 +329,6 @@ namespace Scv.Api.Controllers
         {
             var appearanceDocuments = await _criminalFilesService.AppearanceDetailDocuments(fileId, partId)
                 ?? throw new NotFoundException("Couldn't find appearance documents with the provided parameters.");
-
-            if (User.IsSupremeUser())
-                return Forbid();
 
             return Ok(appearanceDocuments);
         }
@@ -531,9 +488,51 @@ namespace Scv.Api.Controllers
                     dr.CourtLevelCode,
                     dr.CourtClassCode));
 
-            var courtSummaryReports = (await courtSummaryReportsTasks.WhenAll()).ToList();
-            var documents = (await documentTasks.WhenAll()).ToList();
-            var rops = (await ropRequestTasks.WhenAll()).ToList();
+            var courtSummaryReportsTask = Task.WhenAll(courtSummaryReportsTasks);
+            var startedDocuments = new List<Task<FileResponse>>();
+            List<JustinReportResponse> courtSummaryReports;
+            List<RopResponse> rops;
+            try
+            {
+                courtSummaryReports = (await courtSummaryReportsTask).ToList();
+                foreach (var task in documentTasks)
+                    startedDocuments.Add(task);
+                await Task.WhenAll(startedDocuments);
+                rops = (await ropRequestTasks.WhenAll()).ToList();
+            }
+            catch
+            {
+                try
+                {
+                    CourtFileAccess.RethrowDenial(courtSummaryReportsTask.Exception);
+
+                    foreach (var task in startedDocuments)
+                        CourtFileAccess.RethrowDenial(task.Exception);
+
+                    // ROP court-level denials fault before the upstream call. Other ROPs may still be running.
+                    foreach (var task in ropRequestTasks)
+                        CourtFileAccess.RethrowDenial(task.Exception);
+                }
+                catch (CourtFileDeniedException)
+                {
+                    // A malformed identifier may have interrupted enumeration after starting some requests.
+                    if (startedDocuments.Any(task => !task.IsCompleted))
+                    {
+                        try
+                        {
+                            await Task.WhenAll(startedDocuments);
+                        }
+                        catch
+                        {
+                            // The confirmed denial still takes precedence over failures while draining these requests.
+                        }
+                    }
+                    foreach (var task in startedDocuments.Where(task => task.IsCompletedSuccessfully))
+                        task.Result?.Dispose();
+                    throw;
+                }
+                throw;
+            }
 
             if (courtSummaryReports.Any(d => d.ResponseCd != "0")) return BadRequest("One of the CSRs didn't return correctly.");
             if (rops.Any(d => d.ResultCd == "0")) return BadRequest("One of the ROPs didn't return correctly.");

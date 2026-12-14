@@ -251,7 +251,7 @@
               ExtractCaseInfo();
 
               // Load transcripts from DARS API
-              loadTranscripts(data.physicalFileId, loadId);
+              void loadTranscripts(data.physicalFileId, loadId);
 
               if (
                 adjudicatorRestrictionsInfo.value.length > 0 ||

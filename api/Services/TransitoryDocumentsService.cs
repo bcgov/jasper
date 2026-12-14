@@ -160,6 +160,11 @@ namespace Scv.Api.Services
                 _logger.LogError(apiEx, "API Exception when calling Transitory Documents API: {Message}, result: {Data}", apiEx.Message, apiEx.Result);
                 throw new ApiException(apiEx.Message, apiEx.StatusCode, apiEx.Response, apiEx.Headers, apiEx);
             }
+            catch (ApiException apiEx) when (apiEx.StatusCode == 400)
+            {
+                _logger.LogError("API Exception when calling Transitory Documents API. Status: {StatusCode}", apiEx.StatusCode);
+                throw;
+            }
         }
 
         /// <summary>
@@ -237,6 +242,11 @@ namespace Scv.Api.Services
                     404 => new NotFoundException($"File not found: {path}"),
                     _ => new BadRequestException($"Failed to download file: {apiEx.Result}")
                 };
+            }
+            catch (ApiException apiEx) when (apiEx.StatusCode == 400)
+            {
+                _logger.LogError("API Exception when downloading file from path: {Path}. Status: {StatusCode}", path, apiEx.StatusCode);
+                throw new BadRequestException("Invalid file path.");
             }
         }
 

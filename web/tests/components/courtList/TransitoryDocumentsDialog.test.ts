@@ -1095,7 +1095,7 @@ describe('TransitoryDocumentsTable', () => {
         expect(folders).toHaveLength(3);
         expect(folders[0].props()).toEqual({
           text: nestedDirectory,
-          maxWidth: '250px',
+          maxWidth: '350px',
         });
       }
     );
@@ -1114,7 +1114,9 @@ describe('TransitoryDocumentsTable', () => {
       expect(onTableClick).not.toHaveBeenCalled();
       expect(getVm(wrapper).selectedDocuments).toEqual([]);
       expect(window.open).not.toHaveBeenCalled();
-      expect(mockTransitoryDocumentsService.downloadFile).not.toHaveBeenCalled();
+      expect(
+        mockTransitoryDocumentsService.downloadFile
+      ).not.toHaveBeenCalled();
     });
 
     it('keeps documents with the same folder and file name distinct by path', async () => {
@@ -1155,7 +1157,9 @@ describe('TransitoryDocumentsTable', () => {
       const storageMock = getSessionStorageSetItemMock();
       expect(JSON.parse(storageMock.mock.calls[0][1]).files).toEqual([legacy]);
 
-      const downloadButtons = table.findAll('[data-testid="download-file-btn"]');
+      const downloadButtons = table.findAll(
+        '[data-testid="download-file-btn"]'
+      );
       await downloadButtons[0].trigger('click');
       expect(mockTransitoryDocumentsService.downloadFile).toHaveBeenCalledWith(
         enhanced

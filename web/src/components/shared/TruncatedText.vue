@@ -1,10 +1,10 @@
 <template>
   <v-tooltip
     :disabled="!text"
-    :open-on-hover="false"
     :open-on-focus="false"
     :close-on-content-click="false"
     open-on-click
+    open-on-hover
     interactive
     max-width="500px"
   >

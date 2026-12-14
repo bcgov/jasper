@@ -59,7 +59,7 @@
             v-model="selectedDocuments"
             :headers="headers"
             :items="documents"
-            :sort-by="[{ key: 'matchedRoomFolder', order: 'asc' }]"
+            :sort-by="defaultSortBy"
             class="elevation-1"
             fixed-header
             height="100vh"
@@ -72,6 +72,9 @@
             data-testid="documents-table"
             :items-per-page="-1"
           >
+            <template v-slot:[`item.relativeDirectory`]="{ value }">
+              <TruncatedText v-if="value" :text="value" max-width="250px" />
+            </template>
             <template v-slot:[`item.fileName`]="{ item }">
               <a
                 v-if="canViewDocuments && isSupportedByNutrient(item)"
@@ -137,6 +140,7 @@
 </template>
 
 <script setup lang="ts">
+  import TruncatedText from '@/components/shared/TruncatedText.vue';
   import ActionBar from '@/components/shared/table/ActionBar.vue';
   import { PERMISSIONS } from '@/constants/permissions';
   import { TransitoryDocumentsService } from '@/services/TransitoryDocumentsService';
@@ -210,8 +214,19 @@
       ) ?? false
   );
 
+  const defaultSortBy = [
+    { key: 'relativeDirectory', order: 'asc' },
+    { key: 'fileName', order: 'asc' },
+  ] as const;
+
   const headers = [
-    { title: 'Room / Name', key: 'matchedRoomFolder', sortable: true },
+    {
+      title: 'Folder',
+      key: 'relativeDirectory',
+      sortable: true,
+      value: (item: FileMetadataDto) =>
+        item.relativeDirectory ?? item.matchedRoomFolder ?? '',
+    },
     { title: 'File Name', key: 'fileName', sortable: true },
     { title: 'Extension', key: 'extension', sortable: true },
     { title: 'Created', key: 'createdUtc', sortable: true },

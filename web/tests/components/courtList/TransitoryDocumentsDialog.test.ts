@@ -1,4 +1,5 @@
 import TransitoryDocumentsTable from '@/components/courtlist/TransitoryDocumentsTable.vue';
+import TruncatedText from '@/components/shared/TruncatedText.vue';
 import { ApplicationConfigurationKey, useCommonStore } from '@/stores';
 import {
   FileMetadataDto,
@@ -7,7 +8,7 @@ import {
 import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { nextTick } from 'vue';
+import { nextTick, toRaw } from 'vue';
 import { createVuetify } from 'vuetify';
 
 // Mock vue-router
@@ -100,6 +101,7 @@ type TransitoryDocumentsTableVm = {
     title: string;
     key: string;
     sortable: boolean;
+    value?: (item: FileMetadataDto) => string;
     align?: 'center';
   }>;
   formatFileSize: (bytes: number) => string;
@@ -176,9 +178,21 @@ describe('TransitoryDocumentsTable', () => {
               '<div data-testid="action-bar-stub" @click="$emit(\'clicked\')"><slot /></div>',
             emits: ['clicked'],
           },
+          VTooltip: {
+            template: '<div><slot name="activator" :props="{}" /></div>',
+          },
           VDataTable: {
+            name: 'VDataTable',
             props: {
               items: {
+                type: Array,
+                default: () => [],
+              },
+              headers: {
+                type: Array,
+                default: () => [],
+              },
+              sortBy: {
                 type: Array,
                 default: () => [],
               },
@@ -201,6 +215,14 @@ describe('TransitoryDocumentsTable', () => {
                     v-if="showSelect && (!itemSelectable || itemSelectable(item))"
                     type="checkbox"
                   />
+                  <div data-testid="folder-cell">
+                    <slot
+                      name="item.relativeDirectory"
+                      :value="
+                        headers.find((header) => header.key === 'relativeDirectory')?.value(item)
+                      "
+                    ></slot>
+                  </div>
                   <slot name="item.fileName" :item="item"></slot>
                   <slot name="item.actions" :item="item"></slot>
                 </div>
@@ -995,11 +1017,156 @@ describe('TransitoryDocumentsTable', () => {
       const vm = getVm(wrapper);
 
       expect(vm.headers).toEqual([
-        { title: 'Room / Name', key: 'matchedRoomFolder', sortable: true },
+        {
+          title: 'Folder',
+          key: 'relativeDirectory',
+          sortable: true,
+          value: expect.any(Function),
+        },
         { title: 'File Name', key: 'fileName', sortable: true },
         { title: 'Extension', key: 'extension', sortable: true },
         { title: 'Created', key: 'createdUtc', sortable: true },
         { title: 'Size', key: 'sizeBytes', sortable: true },
+      ]);
+    });
+
+    it('defaults to ascending folder and file name sort keys', async () => {
+      const wrapper = createWrapper({}, [createMockDocument()]);
+      await flushAll();
+
+      const table = wrapper.getComponent({ name: 'VDataTable' });
+      expect(table.props('sortBy')).toEqual([
+        { key: 'relativeDirectory', order: 'asc' },
+        { key: 'fileName', order: 'asc' },
+      ]);
+    });
+  });
+
+  describe('Folder column', () => {
+    it.each([false, true])(
+      'uses full directory values for mixed API responses (standalone=%s)',
+      async (standalone) => {
+        const longFolderName = `${'Long folder name '.repeat(12)}Final`;
+        const nestedDirectory = `Room 101\\Exhibits\\${longFolderName}`;
+        const documents = [
+          createMockDocument({
+            relativeDirectory: nestedDirectory,
+            relativePath: '2025-11-01\\Room 101\\nested.pdf',
+          }),
+          createMockDocument({
+            matchedRoomFolder: 'Room 102',
+            relativePath: '2025-11-01\\Room 102\\legacy.pdf',
+          }),
+          createMockDocument({
+            relativeDirectory: null,
+            matchedRoomFolder: 'Room 103',
+            relativePath: '2025-11-01\\Room 103\\null.pdf',
+          }),
+          createMockDocument({
+            relativeDirectory: '',
+            relativePath: '2025-11-01\\date-root.pdf',
+          }),
+          createMockDocument({
+            matchedRoomFolder: null,
+            relativePath: '2025-11-01\\Unreported directory\\legacy.pdf',
+          }),
+        ];
+        const wrapper = createWrapper({ standalone }, documents);
+        await flushAll();
+
+        const folderHeader = getVm(wrapper).headers[0];
+        expect(documents.map((item) => folderHeader.value?.(item))).toEqual([
+          nestedDirectory,
+          'Room 102',
+          'Room 103',
+          '',
+          '',
+        ]);
+
+        const folderCells = wrapper.findAll('[data-testid="folder-cell"]');
+        expect(folderCells.map((cell) => cell.text())).toEqual([
+          nestedDirectory,
+          'Room 102',
+          'Room 103',
+          '',
+          '',
+        ]);
+        const folders = wrapper.findAllComponents(TruncatedText);
+        expect(folders).toHaveLength(3);
+        expect(folders[0].props()).toEqual({
+          text: nestedDirectory,
+          maxWidth: '250px',
+        });
+      }
+    );
+
+    it('keeps a folder click separate from selection, viewing and downloading', async () => {
+      const wrapper = createWrapper({}, [
+        createMockDocument({ relativeDirectory: 'Room 101\\Exhibits' }),
+      ]);
+      await flushAll();
+
+      const table = wrapper.getComponent({ name: 'VDataTable' });
+      const onTableClick = vi.fn();
+      table.element.addEventListener('click', onTableClick);
+      await table.getComponent(TruncatedText).get('button').trigger('click');
+
+      expect(onTableClick).not.toHaveBeenCalled();
+      expect(getVm(wrapper).selectedDocuments).toEqual([]);
+      expect(window.open).not.toHaveBeenCalled();
+      expect(mockTransitoryDocumentsService.downloadFile).not.toHaveBeenCalled();
+    });
+
+    it('keeps documents with the same folder and file name distinct by path', async () => {
+      const enhanced = createMockDocument({
+        relativeDirectory: 'Room 101',
+        relativePath: '2025-11-01\\Room 101\\test-file.pdf',
+      });
+      const legacy = createMockDocument({
+        relativePath: '2025-11-01\\Room 101\\Archive\\test-file.pdf',
+      });
+      const wrapper = createWrapper({}, [enhanced, legacy]);
+      await flushAll();
+
+      const table = wrapper.getComponent({ name: 'VDataTable' });
+      const itemValue = table.vm.$attrs['item-value'] as (
+        item: FileMetadataDto
+      ) => string;
+      expect([itemValue(enhanced), itemValue(legacy)]).toEqual([
+        enhanced.relativePath,
+        legacy.relativePath,
+      ]);
+      const items = table.props('items');
+      expect(items).toHaveLength(2);
+      expect(toRaw(items[0])).toBe(enhanced);
+      expect(toRaw(items[1])).toBe(legacy);
+      const folders = table.findAllComponents(TruncatedText);
+      expect(folders.map((folder) => folder.props('text'))).toEqual([
+        'Room 101',
+        'Room 101',
+      ]);
+
+      const fileLinks = table.findAll('a.text-primary');
+      expect(fileLinks.map((link) => link.text())).toEqual([
+        enhanced.fileName,
+        legacy.fileName,
+      ]);
+      await fileLinks[1].trigger('click');
+      const storageMock = getSessionStorageSetItemMock();
+      expect(JSON.parse(storageMock.mock.calls[0][1]).files).toEqual([legacy]);
+
+      const downloadButtons = table.findAll('[data-testid="download-file-btn"]');
+      await downloadButtons[0].trigger('click');
+      expect(mockTransitoryDocumentsService.downloadFile).toHaveBeenCalledWith(
+        enhanced
+      );
+
+      storageMock.mockClear();
+      getVm(wrapper).selectedDocuments = [legacy, enhanced];
+      await wrapper.get('[data-testid="action-bar-stub"]').trigger('click');
+      expect(JSON.parse(storageMock.mock.calls[0][1]).files).toEqual([
+        legacy,
+        enhanced,
       ]);
     });
   });

@@ -9,6 +9,7 @@
     :group-by
     :row-props="getRowProps"
     :return-object="true"
+    show-expand
     show-select
     items-per-page="100"
     class="pb-5 notes-outside-table"
@@ -87,7 +88,20 @@
       </template>
 
       <template v-if="item.homeLocationNm">
+        <v-btn
+          v-if="canUseEnhancedCourtLocation"
+          variant="text"
+          icon
+          size="small"
+          @click="openCourtLocation(item)"
+        >
+          <TooltipIcon
+            :text="'Court file home location: ' + item.homeLocationNm"
+            :icon="mdiHomeOutline"
+          />
+        </v-btn>
         <TooltipIcon
+          v-else
           :text="'Court file home location: ' + item.homeLocationNm"
           :icon="mdiHomeOutline"
         />
@@ -112,27 +126,23 @@
         </template>
       </v-tooltip>
     </template>
-    <template v-slot:[`item.counsel`]="{ item, value }">
+    <template v-slot:[`item.counselNames`]="{ item, value }">
       <v-tooltip
-        :disabled="
-          (item.counsel?.length ?? 0) + (item.accusedCounselNm ? 1 : 0) < 2
-        "
+        :disabled="(item.counselNames?.length ?? 0) < 2"
         location="top"
       >
         <template #activator="{ props }">
           <span
             v-bind="props"
-            :class="{
-              'has-tooltip':
-                (item?.accusedCounselNm ? 1 : 0) + (item.counsel?.length ?? 0) >
-                1,
-            }"
+            :class="{ 'has-tooltip': (item.counselNames?.length ?? 0) > 1 }"
             >{{ value }}</span
           >
         </template>
-        <span
-          v-html="renderCounselTooltip(item.accusedCounselNm, item.counsel)"
-        ></span>
+        <span>
+          <template v-for="(name, i) in item.counselNames" :key="i">
+            {{ name }}<br v-if="i < (item.counselNames?.length ?? 0) - 1" />
+          </template>
+        </span>
       </v-tooltip>
     </template>
     <template v-slot:[`item.crown`]="{ value }">
@@ -142,7 +152,12 @@
             {{ renderName(value) }}
           </span>
         </template>
-        <span v-html="renderTooltip(value)"></span>
+        <span>
+          <template v-for="(person, i) in value" :key="i">
+            {{ person?.lastNm }}, {{ person?.givenNm
+            }}<br v-if="Number(i) < value.length - 1" />
+          </template>
+        </span>
       </v-tooltip>
     </template>
     <template v-slot:[`item.actions`]="{ item }">
@@ -198,8 +213,8 @@
   <CourtListTableActionBarGroup
     :selected
     @view-case-details="viewCaseDetails"
-    @view-key-documents="viewKeyDocuments"
-    @view-informations="viewKeyDocuments"
+    @view-key-documents="viewCriminalBundle"
+    @view-informations="viewCriminalBundle"
     @view-judicial-binders="handleViewJudicialBinders"
   />
 </template>
@@ -211,19 +226,25 @@
   import FileMarkers from '@/components/shared/FileMarkers.vue';
   import TooltipIcon from '@/components/shared/TooltipIcon.vue';
   import { bannerClasses } from '@/constants/bannerClasses';
-  import { useCourtFileSearchStore, useCommonStore } from '@/stores';
-  import { AppearanceDocumentRequest } from '@/types/AppearanceDocumentRequest';
+  import { PERMISSIONS } from '@/constants/permissions';
+  import { useCourtFileSearchStore } from '@/stores';
   import {
-    CourtLevelEnum,
     CourtClassEnum,
+    CourtLevelEnum,
     DivisionEnum,
     FileMarkerEnum,
     KeyValueInfo,
   } from '@/types/common';
-  import { CourtListAppearance, PcssCounsel } from '@/types/courtlist';
+  import { CourtListAppearance } from '@/types/courtlist';
+  import { BinderRequest } from '@/types/DocumentBundleRequest';
   import { hoursMinsFormatter } from '@/utils/dateUtils';
-  import { getCourtClassLabel, getEnumName } from '@/utils/utils';
   import {
+    getCourtClassLabel,
+    getEnumName,
+    hasPermission,
+  } from '@/utils/utils';
+  import {
+    mdiBank,
     mdiCheck,
     mdiChevronDown,
     mdiChevronUp,
@@ -231,11 +252,17 @@
     mdiHomeOutline,
     mdiNoteTextOutline,
     mdiTrashCanOutline,
-    mdiBank,
   } from '@mdi/js';
   import { computed, ref } from 'vue';
 
-  const commonStore = useCommonStore();
+  const emit = defineEmits<{
+    (e: 'open-notes', appearance: CourtListAppearance): void;
+    (
+      event: 'open-location-info',
+      opts: { locationId?: string; locationName?: string }
+    ): void;
+  }>();
+
   const selected = ref<CourtListAppearance[]>([]);
   const sortBy = ref([
     { key: 'appearanceSequenceNumber', order: 'asc' },
@@ -247,6 +274,10 @@
     },
   ] as const);
 
+  const canUseEnhancedCourtLocation = computed(() =>
+    hasPermission(PERMISSIONS.USE_ENHANCED_COURT_LOCATION)
+  );
+
   const props = defineProps<{
     data: CourtListAppearance[];
     search: string;
@@ -256,9 +287,6 @@
     >;
     highlightAppearanceId?: string | null;
     launcherHovered?: boolean;
-  }>();
-  const emit = defineEmits<{
-    (e: 'open-notes', appearance: CourtListAppearance): void;
   }>();
 
   const courtClassOrder = [
@@ -318,9 +346,9 @@
     { title: 'FILE MARKERS', key: 'fileMarkers', sortable: false },
     {
       title: 'COUNSEL',
-      key: 'counsel',
+      key: 'counselNames',
       value: (item: CourtListAppearance) =>
-        renderName(item.counsel ?? [], item.accusedCounselNm),
+        renderCounselNames(item.counselNames),
     },
     { title: 'CROWN', key: 'crown' },
     {
@@ -330,16 +358,6 @@
     },
     { title: '', key: 'actions', width: '1', sortable: false },
   ]);
-
-  const renderTooltip = (items: any[], additionalItem?: string) => {
-    let tooltip =
-      items?.map((item) => `${item?.lastNm}, ${item?.givenNm}`).join('<br/>') ||
-      '';
-    if (additionalItem) {
-      tooltip += `${tooltip ? '<br/>' : ''}${splitNames(additionalItem)}`;
-    }
-    return tooltip;
-  };
 
   const renderName = (items: any[], additionalItem?: string) => {
     if (!items?.length && !additionalItem) {
@@ -353,10 +371,13 @@
     return count > 1 ? `${name} +${count - 1}` : name;
   };
 
-  const renderCounselTooltip = (
-    accusedCounselNm: string,
-    counsel: PcssCounsel[] | undefined
-  ) => renderTooltip(counsel ?? [], accusedCounselNm);
+  const renderCounselNames = (names: string[]) => {
+    if (!names.length) {
+      return '';
+    }
+    const [first] = names;
+    return names.length > 1 ? `${first} +${names.length - 1}` : first;
+  };
 
   const splitNames = (name: string) => {
     const [firstName, lastName] = name.split(' ');
@@ -439,7 +460,7 @@
     return [];
   };
 
-  const viewKeyDocuments = async (
+  const viewCriminalBundle = async (
     appearances: CourtListAppearance[],
     categories: string[]
   ) => {
@@ -447,38 +468,15 @@
       return;
     }
 
-    appearances.map(
-      (app) =>
-        ({
-          physicalFileId: app.justinNo,
-          appearanceId: app.appearanceId,
-          participantId: app.profPartId,
-          courtClassCd: app.courtClassCd,
-        }) as AppearanceDocumentRequest
-    );
-
-    shared.openCourtListKeyDocuments(appearances, categories);
+    shared.openCourtListCriminalBundle(appearances, categories);
   };
 
-  const handleViewJudicialBinders = (appearances: CourtListAppearance[]) => {
-    if (appearances.length === 0) {
+  const handleViewJudicialBinders = (binders: BinderRequest[]) => {
+    if (binders.length === 0) {
       return;
     }
 
-    appearances.map(
-      (app) =>
-        ({
-          physicalFileId: app.physicalFileId,
-          appearanceId: app.appearanceId,
-          participantId: app.profPartId,
-          courtClassCd: app.courtClassCd,
-        }) as AppearanceDocumentRequest
-    );
-
-    shared.openJudicialBinderDocuments(
-      appearances,
-      commonStore.userInfo?.userId || ''
-    );
+    shared.openJudicialBinderDocuments(binders);
   };
 
   const viewCaseDetails = (selectedItems: CourtListAppearance[]) => {
@@ -537,6 +535,13 @@
   const getRowProps = (row: { item: CourtListAppearance }) => ({
     class: isHighlighted(row.item.appearanceId) ? 'note-related-row' : '',
   });
+
+  const openCourtLocation = (item: CourtListAppearance) => {
+    emit('open-location-info', {
+      locationId: item.homeLocationId?.toString(),
+      locationName: item.homeLocationNm,
+    });
+  };
 </script>
 
 <style scoped>

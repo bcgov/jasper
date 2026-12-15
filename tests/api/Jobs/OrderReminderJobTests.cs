@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Linq.Expressions;
 using System.Threading.Tasks;
 using Bogus;
@@ -13,10 +12,12 @@ using Moq;
 using PCSSCommon.Models;
 using Scv.Api.Infrastructure.Options;
 using Scv.Api.Jobs;
-using Scv.Api.Models.AccessControlManagement;
 using Scv.Api.Services;
+using Scv.Core.Helpers;
 using Scv.Db.Models;
 using Scv.Db.Repositories;
+using Scv.Models.AccessControlManagement;
+using Scv.Models.Order;
 using tests.api.Services;
 using Xunit;
 
@@ -91,11 +92,12 @@ public class OrderReminderJobTests : ServiceTestBase
         };
     }
 
-    private Scv.Api.Models.Person CreateTestJudge(int judgeId)
+    private Scv.Models.Person CreateTestJudge(int judgeId)
     {
-        return new Scv.Api.Models.Person
+        return new Scv.Models.Person
         {
-            UserId = judgeId,
+            Id = judgeId,
+            UserId = _faker.Random.Int(),
             HomeLocationId = 123,
             Names =
             [
@@ -113,7 +115,7 @@ public class OrderReminderJobTests : ServiceTestBase
         return new PersonSearchItem
         {
             PersonId = rajId,
-            UserId = rajId,
+            UserId = _faker.Random.Int(),
             ParticipantId = participantId,
             FirstName = _faker.Name.FirstName(),
             LastName = _faker.Name.LastName(),
@@ -198,7 +200,7 @@ public class OrderReminderJobTests : ServiceTestBase
 
         var judgeId = 101;
         var participantId = 123.45;
-        var reminderDate = DateTime.UtcNow.AddDays(-6); // Past reminder threshold (5 days)
+        var reminderDate = BcTimeZone.Now.AddDays(-6); // Past reminder threshold (5 days)
         var order = CreateTestOrder(judgeId, participantId, reminderDate);
         var judge = CreateTestJudge(judgeId);
         var user = CreateTestUser(judgeId, "judge@example.com");
@@ -230,14 +232,15 @@ public class OrderReminderJobTests : ServiceTestBase
 
         _mockEmailTemplateService.Verify(
             e => e.SendEmailTemplateAsync(
-                "Order Reminder",
+                EmailTemplate.ORDER_REMINDER,
                 user.Email,
                 It.Is<object>(obj =>
                     obj.GetType().GetProperty("JudgeName") != null &&
                     obj.GetType().GetProperty("CaseFileNumber") != null &&
                     obj.GetType().GetProperty("DateReceived") != null &&
                     obj.GetType().GetProperty("LocationName") != null &&
-                    obj.GetType().GetProperty("Priority") != null &&
+                    obj.GetType().GetProperty("PriorityTypeDesc") != null &&
+                    obj.GetType().GetProperty("IsPriority") != null &&
                     obj.GetType().GetProperty("SupportAccount") != null
                 )),
             Times.Once
@@ -258,7 +261,7 @@ public class OrderReminderJobTests : ServiceTestBase
         var participantId = 123.45;
         var rajId = 201;
         var rajPartId = 123.46;
-        var reassignmentDate = DateTime.UtcNow.AddDays(-11);
+        var reassignmentDate = BcTimeZone.Now.AddDays(-11);
         var order = CreateTestOrder(judgeId, participantId, reassignmentDate);
         var judge = CreateTestJudge(judgeId);
         var raj = CreateTestRAJ(rajId, rajPartId);
@@ -321,7 +324,7 @@ public class OrderReminderJobTests : ServiceTestBase
     {
         var judgeId = 101;
         var participantId = 123.45;
-        var reminderDate = DateTime.UtcNow.AddDays(-6);
+        var reminderDate = BcTimeZone.Now.AddDays(-6);
         var order = CreateTestOrder(judgeId, participantId, reminderDate);
 
         // Setup config to return null/empty strings to trigger the default behavior in TryParse
@@ -331,10 +334,124 @@ public class OrderReminderJobTests : ServiceTestBase
             .Setup(r => r.FindAsync(It.IsAny<Expression<Func<Order, bool>>>()))
             .ReturnsAsync([order]);
 
-        await Assert.ThrowsAsync<Scv.Api.Helpers.Exceptions.ConfigurationException>(async () =>
+        await Assert.ThrowsAsync<Scv.Core.Exceptions.ConfigurationException>(async () =>
         {
             await _job.Execute();
         });
+    }
+
+    [Fact]
+    public async Task Execute_SendsSecondReminder_WhenOrderIs9DaysOldAndOneReminderAlreadySent()
+    {
+        SetupConfiguration("5", "10", maxReminders: "2");
+
+        var judgeId = _faker.Random.Int(min: 1, max: 10);
+        var participantId = _faker.Random.Double();
+        var entryDate = BcTimeZone.Now.Date.AddDays(-9);
+        var order = CreateTestOrder(judgeId, participantId, entryDate);
+        order.ReminderNotificationsSent = 1;
+
+        var judge = CreateTestJudge(judgeId);
+        var user = CreateTestUser(judgeId, _faker.Person.Email);
+
+        _mockOrderRepo.Setup(r => r.FindAsync(It.IsAny<Expression<Func<Order, bool>>>()))
+            .ReturnsAsync([order]);
+        _mockJudgeService.Setup(j => j.GetJudge(judgeId)).ReturnsAsync(judge);
+        _mockUserService.Setup(u => u.GetByJudgeIdAsync(judgeId)).ReturnsAsync(user);
+        _mockEmailTemplateService.Setup(e => e.SendEmailTemplateAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<object>()))
+            .Returns(Task.CompletedTask);
+        _mockOrderRepo.Setup(r => r.UpdateAsync(It.IsAny<Order>())).Returns(Task.CompletedTask);
+
+        await _job.Execute();
+
+        _mockEmailTemplateService.Verify(e => e.SendEmailTemplateAsync(
+            EmailTemplate.ORDER_REMINDER, user.Email, It.IsAny<object>()), Times.Once);
+        _mockOrderRepo.Verify(
+            r => r.UpdateAsync(It.Is<Order>(o => o.ReminderNotificationsSent == 2)),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task Execute_DoesNotSendReminder_WhenOrderIs9DaysOldButNoReminderYetSent()
+    {
+        SetupConfiguration("5", "10", maxReminders: "2");
+
+        var judgeId = _faker.Random.Int(min: 1, max: 10);
+        var participantId = _faker.Random.Double();
+        var entryDate = BcTimeZone.Now.Date.AddDays(-9);
+        var order = CreateTestOrder(judgeId, participantId, entryDate);
+        order.ReminderNotificationsSent = 0;
+
+        _mockOrderRepo.Setup(r => r.FindAsync(It.IsAny<Expression<Func<Order, bool>>>()))
+            .ReturnsAsync([order]);
+
+        await _job.Execute();
+
+        _mockJudgeService.Verify(j => j.GetJudge(It.IsAny<int>()), Times.Never);
+        _mockEmailTemplateService.Verify(e => e.SendEmailTemplateAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<object>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Execute_DoesNotSendReminder_WhenOrderIn1stWindowButReminderAlreadySent()
+    {
+        SetupConfiguration("5", "10", maxReminders: "2");
+
+        var judgeId = _faker.Random.Int(min: 1, max: 10);
+        var participantId = _faker.Random.Double();
+        var entryDate = BcTimeZone.Now.Date.AddDays(-6);
+        var order = CreateTestOrder(judgeId, participantId, entryDate);
+        order.ReminderNotificationsSent = 1;
+
+        _mockOrderRepo.Setup(r => r.FindAsync(It.IsAny<Expression<Func<Order, bool>>>()))
+            .ReturnsAsync([order]);
+
+        await _job.Execute();
+
+        _mockEmailTemplateService.Verify(e => e.SendEmailTemplateAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<object>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Execute_DoesNotSendReminder_ForOrdersPastReassignmentThreshold()
+    {
+        SetupConfiguration("5", "10", maxReminders: "2");
+
+        var judgeId = _faker.Random.Int(min: 1, max: 10);
+        var participantId = _faker.Random.Double();
+        var entryDate = BcTimeZone.Now.Date.AddDays(-11);
+        var order = CreateTestOrder(judgeId, participantId, entryDate);
+        order.ReminderNotificationsSent = 0;
+
+        var judge = CreateTestJudge(judgeId);
+
+        _mockOrderRepo.Setup(r => r.FindAsync(It.IsAny<Expression<Func<Order, bool>>>()))
+            .ReturnsAsync([order]);
+        _mockJudgeService.Setup(j => j.GetJudge(judgeId)).ReturnsAsync(judge);
+        _mockJudgeService.Setup(j => j.GetJudges(It.IsAny<List<string>>(), It.IsAny<List<string>>()))
+            .ReturnsAsync([]);
+
+        await _job.Execute();
+
+        _mockEmailTemplateService.Verify(e => e.SendEmailTemplateAsync(
+            EmailTemplate.ORDER_REMINDER, It.IsAny<string>(), It.IsAny<object>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Execute_DoesNotSendReminder_WhenOrderIsYoungerThanReminderThreshold()
+    {
+        SetupConfiguration("5", "10", maxReminders: "2");
+
+        var order = CreateTestOrder(_faker.Random.Int(min: 1, max: 10), _faker.Random.Double(), BcTimeZone.Now.Date.AddDays(-4));
+        _mockOrderRepo.Setup(r => r.FindAsync(It.IsAny<Expression<Func<Order, bool>>>()))
+            .ReturnsAsync([order]);
+
+        await _job.Execute();
+
+        _mockJudgeService.Verify(j => j.GetJudge(It.IsAny<int>()), Times.Never);
+        _mockEmailTemplateService.Verify(e => e.SendEmailTemplateAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<object>()), Times.Never);
     }
 
     #endregion
@@ -346,7 +463,7 @@ public class OrderReminderJobTests : ServiceTestBase
     {
         SetupConfiguration("5", "10");
 
-        var reminderDate = DateTime.UtcNow.AddDays(-6);
+        var reminderDate = BcTimeZone.Now.AddDays(-6);
         var participantId = 123.45;
         var order = CreateTestOrder(101, participantId, reminderDate);
         order.JudgeId = 0; // No judge assigned
@@ -372,7 +489,7 @@ public class OrderReminderJobTests : ServiceTestBase
 
         var judgeId = 101;
         var participantId = 123.45;
-        var reminderDate = DateTime.UtcNow.AddDays(-6);
+        var reminderDate = BcTimeZone.Now.AddDays(-6);
         var order = CreateTestOrder(judgeId, participantId, reminderDate);
 
         _mockOrderRepo
@@ -381,7 +498,7 @@ public class OrderReminderJobTests : ServiceTestBase
 
         _mockJudgeService
             .Setup(j => j.GetJudge(judgeId))
-            .ReturnsAsync((Scv.Api.Models.Person)null);
+            .ReturnsAsync((Scv.Models.Person)null);
 
         await _job.Execute();
 
@@ -399,7 +516,7 @@ public class OrderReminderJobTests : ServiceTestBase
 
         var judgeId = 101;
         var participantId = 123.45;
-        var reminderDate = DateTime.UtcNow.AddDays(-6);
+        var reminderDate = BcTimeZone.Now.AddDays(-6);
         var order = CreateTestOrder(judgeId, participantId, reminderDate);
         var judge = CreateTestJudge(judgeId);
 
@@ -430,7 +547,7 @@ public class OrderReminderJobTests : ServiceTestBase
 
         var judgeId = 101;
         var participantId = 123.45;
-        var reminderDate = DateTime.UtcNow.AddDays(-6);
+        var reminderDate = BcTimeZone.Now.AddDays(-6);
         var order = CreateTestOrder(judgeId, participantId, reminderDate);
         var judge = CreateTestJudge(judgeId);
         var user = CreateTestUser(judgeId, null); // No email
@@ -461,18 +578,18 @@ public class OrderReminderJobTests : ServiceTestBase
         SetupConfiguration("5", "10");
 
         var judgeId = 101;
-        var reminderDate = DateTime.UtcNow.AddDays(-6);
-        var expectedPriority = "Urgent";
+        var reminderDate = BcTimeZone.Now.AddDays(-6);
+        var expectedPriority = "Protection Orders";
         var expectedCaseNumber = "TEST-123";
         var expectedLocation = "Test City";
 
         var participantId = 123.45;
-        var order = CreateTestOrder(judgeId, participantId, reminderDate, expectedPriority);
+        var order = CreateTestOrder(judgeId, participantId, reminderDate, PriorityTypeDescriptor.PROTECTION_ORDER_TYPE);
         order.OrderRequest.CourtFileNo = expectedCaseNumber;
         order.OrderRequest.CourtLocationDesc = expectedLocation;
 
         var judge = CreateTestJudge(judgeId);
-        var expectedJudgeName = $"{judge.Names.First().FirstName} {judge.Names.First().LastName}".Trim();
+        var expectedJudgeName = $"{judge.Names[0].FirstName} {judge.Names[0].LastName}".Trim();
         var user = CreateTestUser(judgeId, "judge@example.com");
 
         _mockOrderRepo
@@ -509,13 +626,15 @@ public class OrderReminderJobTests : ServiceTestBase
         var caseFileNumberProp = dataType.GetProperty("CaseFileNumber");
         var dateReceivedProp = dataType.GetProperty("DateReceived");
         var locationNameProp = dataType.GetProperty("LocationName");
-        var priorityProp = dataType.GetProperty("Priority");
+        var isPriorityProp = dataType.GetProperty("IsPriority");
+        var priorityTypeDescProp = dataType.GetProperty("PriorityTypeDesc");
         var supportAccountProp = dataType.GetProperty("SupportAccount");
 
         Assert.Equal(expectedJudgeName, judgeNameProp?.GetValue(capturedEmailData));
         Assert.Equal(expectedCaseNumber, caseFileNumberProp?.GetValue(capturedEmailData));
         Assert.Equal(expectedLocation, locationNameProp?.GetValue(capturedEmailData));
-        Assert.Equal(expectedPriority, priorityProp?.GetValue(capturedEmailData));
+        Assert.True((bool)(isPriorityProp?.GetValue(capturedEmailData)));
+        Assert.Equal(expectedPriority, priorityTypeDescProp?.GetValue(capturedEmailData));
         Assert.NotNull(dateReceivedProp?.GetValue(capturedEmailData));
         Assert.NotNull(supportAccountProp?.GetValue(capturedEmailData));
     }
@@ -531,7 +650,7 @@ public class OrderReminderJobTests : ServiceTestBase
 
         var judgeId = 101;
         var participantId = 123.45;
-        var reassignmentDate = DateTime.UtcNow.AddDays(-11);
+        var reassignmentDate = BcTimeZone.Now.AddDays(-11);
         var order = CreateTestOrder(judgeId, participantId, reassignmentDate);
         var judge = CreateTestJudge(judgeId);
 
@@ -566,7 +685,7 @@ public class OrderReminderJobTests : ServiceTestBase
         var judgeId = 101;
         var rajId = 201;
         var rajPartId = 123.46;
-        var reassignmentDate = DateTime.UtcNow.AddDays(-11);
+        var reassignmentDate = BcTimeZone.Now.AddDays(-11);
         var participantId = 123.45;
         var order = CreateTestOrder(judgeId, participantId, reassignmentDate);
         var judge = CreateTestJudge(judgeId);
@@ -602,11 +721,16 @@ public class OrderReminderJobTests : ServiceTestBase
                 It.IsAny<object>()))
             .Returns(Task.CompletedTask);
 
+        var originalName = order.OrderRequest.Referral.SentToName;
+        var originalPartId = order.OrderRequest.Referral.SentToPartId;
+
         await _job.Execute();
 
         var expectedRajName = $"{raj.FirstName} {raj.LastName}".Trim();
         _mockOrderRepo.Verify(
             r => r.UpdateAsync(It.Is<Order>(o =>
+                o.OriginalSentToName == originalName &&
+                o.OriginalSentToPartId == originalPartId &&
                 o.OrderRequest.Referral.SentToPartId == rajPartId &&
                 o.OrderRequest.Referral.SentToName == expectedRajName)),
             Times.AtLeastOnce
@@ -621,7 +745,7 @@ public class OrderReminderJobTests : ServiceTestBase
         var judgeId = 101;
         var rajId = 201;
         var rajPartId = 123.46;
-        var reassignmentDate = DateTime.UtcNow.AddDays(-11);
+        var reassignmentDate = BcTimeZone.Now.AddDays(-11);
         var participantId = 123.45;
         var order = CreateTestOrder(judgeId, participantId, reassignmentDate);
         var judge = CreateTestJudge(judgeId);
@@ -661,15 +785,16 @@ public class OrderReminderJobTests : ServiceTestBase
 
         _mockEmailTemplateService.Verify(
             e => e.SendEmailTemplateAsync(
-                "Order Reassignment",
+                EmailTemplate.ORDER_REASSIGNMENT,
                 rajUser.Email,
                 It.Is<object>(obj =>
                     obj.GetType().GetProperty("JudgeName") != null &&
                     obj.GetType().GetProperty("CaseFileNumber") != null &&
                     obj.GetType().GetProperty("LocationName") != null &&
                     obj.GetType().GetProperty("DateReceived") != null &&
-                    obj.GetType().GetProperty("Priority") != null &&
-                    obj.GetType().GetProperty("SupportAccount") != null
+                    obj.GetType().GetProperty("SupportAccount") != null &&
+                    obj.GetType().GetProperty("IsPriority") != null &&
+                    obj.GetType().GetProperty("PriorityTypeDesc") != null
                 )),
             Times.Once
         );
@@ -683,7 +808,7 @@ public class OrderReminderJobTests : ServiceTestBase
         var judgeId = 101;
         var rajId = 201;
         var rajPartId = 123.46;
-        var reassignmentDate = DateTime.UtcNow.AddDays(-11);
+        var reassignmentDate = BcTimeZone.Now.AddDays(-11);
         var participantId = 123.45;
         var order = CreateTestOrder(judgeId, participantId, reassignmentDate);
         var judge = CreateTestJudge(judgeId);
@@ -728,7 +853,7 @@ public class OrderReminderJobTests : ServiceTestBase
         var judgeId = 101;
         var rajId = 201;
         var rajPartId = 123.46;
-        var reassignmentDate = DateTime.UtcNow.AddDays(-11);
+        var reassignmentDate = BcTimeZone.Now.AddDays(-11);
         var participantId = 123.45;
         var order = CreateTestOrder(judgeId, participantId, reassignmentDate);
         var judge = CreateTestJudge(judgeId);
@@ -772,7 +897,7 @@ public class OrderReminderJobTests : ServiceTestBase
         SetupConfiguration("5", "10", "2", "1");
 
         var judgeId = 101;
-        var reminderDate = DateTime.UtcNow.AddDays(-6);
+        var reminderDate = BcTimeZone.Now.AddDays(-6);
         var participantId = 123.45;
         var order = CreateTestOrder(judgeId, participantId, reminderDate);
         order.ReminderNotificationsSent = 2; // Already at max
@@ -796,7 +921,7 @@ public class OrderReminderJobTests : ServiceTestBase
         SetupConfiguration("5", "10", "1", "2");
 
         var judgeId = 101;
-        var reassignmentDate = DateTime.UtcNow.AddDays(-11);
+        var reassignmentDate = BcTimeZone.Now.AddDays(-11);
         var participantId = 123.45;
         var order = CreateTestOrder(judgeId, participantId, reassignmentDate);
         order.ReassignmentNotificationsSent = 2; // Already at max
@@ -824,7 +949,7 @@ public class OrderReminderJobTests : ServiceTestBase
         SetupConfiguration("5", "10");
 
         var judgeId = 101;
-        var reassignmentDate = DateTime.UtcNow.AddDays(-11);
+        var reassignmentDate = BcTimeZone.Now.AddDays(-11);
         var participantId = 123.45;
         var order = CreateTestOrder(judgeId, participantId, reassignmentDate);
         var judge = CreateTestJudge(judgeId);
@@ -864,7 +989,7 @@ public class OrderReminderJobTests : ServiceTestBase
         var raj1PartId = 123.45;
         var raj2Id = 202;
         var raj2PartId = 123.46;
-        var reassignmentDate = DateTime.UtcNow.AddDays(-11);
+        var reassignmentDate = BcTimeZone.Now.AddDays(-11);
         var participantId = 123.47;
         var order = CreateTestOrder(judgeId, participantId, reassignmentDate);
         var judge = CreateTestJudge(judgeId);
@@ -920,7 +1045,7 @@ public class OrderReminderJobTests : ServiceTestBase
 
         var judgeId = 101;
         var participantId = 123.45;
-        var reminderDate = DateTime.UtcNow.AddDays(-6);
+        var reminderDate = BcTimeZone.Now.AddDays(-6);
         var order = CreateTestOrder(judgeId, participantId, reminderDate);
         var judge = CreateTestJudge(judgeId);
         judge.Names = null; // No names
@@ -967,7 +1092,7 @@ public class OrderReminderJobTests : ServiceTestBase
         var participantId = 123.45;
         var rajId = 201;
         var rajPartId = 123.46;
-        var reassignmentDate = DateTime.UtcNow.AddDays(-11);
+        var reassignmentDate = BcTimeZone.Now.AddDays(-11);
         var order = CreateTestOrder(judgeId, participantId, reassignmentDate);
         var judge = CreateTestJudge(judgeId);
         var raj = CreateTestRAJ(rajId, rajPartId);
@@ -1023,7 +1148,7 @@ public class OrderReminderJobTests : ServiceTestBase
 
         var judgeId1 = 101;
         var judgeId2 = 102;
-        var reminderDate = DateTime.UtcNow.AddDays(-6);
+        var reminderDate = BcTimeZone.Now.AddDays(-6);
         var participantId1 = 123.45;
         var participantId2 = 124.45;
         var order1 = CreateTestOrder(judgeId1, participantId1, reminderDate);
@@ -1076,7 +1201,7 @@ public class OrderReminderJobTests : ServiceTestBase
         var judgeId2 = 102;
         var rajId = 201;
         var rajPartId = 123.46;
-        var reassignmentDate = DateTime.UtcNow.AddDays(-11);
+        var reassignmentDate = BcTimeZone.Now.AddDays(-11);
         var participantId1 = 123.45;
         var participantId2 = 124.45;
         var order1 = CreateTestOrder(judgeId1, participantId1, reassignmentDate);

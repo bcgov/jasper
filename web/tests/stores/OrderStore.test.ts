@@ -278,6 +278,70 @@ describe('OrdersStore', () => {
     });
   });
 
+  describe('fetchOrders return value', () => {
+    it('returns orders returned by service', async () => {
+      (
+        mockOrderService.getOrders as ReturnType<typeof vi.fn>
+      ).mockResolvedValueOnce(mockOrders);
+
+      const result = await store.fetchOrders(mockOrderService as OrderService);
+
+      expect(result).toEqual(mockOrders);
+    });
+
+    it('returns empty array when service throws', async () => {
+      const consoleErrorSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
+      (
+        mockOrderService.getOrders as ReturnType<typeof vi.fn>
+      ).mockRejectedValueOnce(new Error('API Error'));
+
+      const result = await store.fetchOrders(mockOrderService as OrderService);
+
+      expect(result).toEqual([]);
+      consoleErrorSpy.mockRestore();
+    });
+
+    it('queues a non-skippable fetch behind an active fetch', async () => {
+      let resolveInitialFetch: ((orders: Order[]) => void) | undefined;
+      let resolveQueuedFetch: ((orders: Order[]) => void) | undefined;
+      const newestOrders = [mockOrders[1]];
+
+      (mockOrderService.getOrders as ReturnType<typeof vi.fn>)
+        .mockImplementationOnce(
+          () =>
+            new Promise<Order[]>((resolve) => {
+              resolveInitialFetch = resolve;
+            })
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise<Order[]>((resolve) => {
+              resolveQueuedFetch = resolve;
+            })
+        );
+
+      const initialFetch = store.fetchOrders(mockOrderService as OrderService);
+      const queuedFetch = store.fetchOrders(mockOrderService as OrderService, {
+        queueIfLoading: true,
+      });
+
+      expect(mockOrderService.getOrders).toHaveBeenCalledTimes(1);
+
+      resolveInitialFetch?.(mockOrders);
+      await initialFetch;
+      await vi.waitFor(() => {
+        expect(mockOrderService.getOrders).toHaveBeenCalledTimes(2);
+      });
+
+      resolveQueuedFetch?.(newestOrders);
+
+      expect(await queuedFetch).toEqual(newestOrders);
+      expect(store.orders).toEqual(newestOrders);
+    });
+  });
+
   describe('reset', () => {
     it('should reset all state to initial values', () => {
       // Set some data first

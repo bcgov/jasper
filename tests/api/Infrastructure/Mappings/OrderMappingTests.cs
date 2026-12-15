@@ -1,10 +1,11 @@
 ﻿using System;
 using System.Globalization;
 using Bogus;
+using CSOCommon.Models;
 using Mapster;
 using Scv.Api.Infrastructure.Mappings;
-using Scv.Api.Models.Order;
 using Scv.Db.Models;
+using Scv.Models.Order;
 using Xunit;
 using PCSSCommonConstants = PCSSCommon.Common.Constants;
 
@@ -19,7 +20,7 @@ public class OrderMappingTests
     {
         _faker = new Faker();
         _config = new TypeAdapterConfig();
-        new OrderMapping().Register(_config);
+        OrderMapping.Register(_config);
     }
 
     #region Order -> OrderDto Mapping Tests
@@ -119,7 +120,7 @@ public class OrderMappingTests
 
         var result = orderDto.Adapt<Order>(_config);
 
-        Assert.Equal(default(DateTime), result.Ent_Dtm);
+        Assert.Equal(default, result.Ent_Dtm);
     }
 
     [Fact]
@@ -140,7 +141,7 @@ public class OrderMappingTests
 
         var result = orderDto.Adapt<Order>(_config);
 
-        Assert.Equal(default(DateTime), result.Upd_Dtm);
+        Assert.Equal(default, result.Upd_Dtm);
     }
 
     [Fact]
@@ -324,6 +325,74 @@ public class OrderMappingTests
     }
 
     [Fact]
+    public void Order_To_OrderViewDto_MapsPriorityType()
+    {
+        var expectedPriorityType = "PRO";
+        var order = CreateOrder();
+        order.OrderRequest.Referral.PriorityType = expectedPriorityType;
+
+        var result = order.Adapt<OrderViewDto>(_config);
+
+        Assert.Equal(expectedPriorityType, result.PriorityType);
+    }
+
+    [Fact]
+    public void Order_To_OrderViewDto_MapsCourtListType_PSM_To_Order()
+    {
+        var order = CreateOrder();
+        order.OrderRequest.Referral.CourtListTypeCd = "PSM";
+
+        var result = order.Adapt<OrderViewDto>(_config);
+
+        Assert.Equal("Desk Order", result.CourtListTypeDescription);
+    }
+
+    [Fact]
+    public void Order_To_OrderViewDto_MapsCourtListType_PSC_To_DeskOrder()
+    {
+        var order = CreateOrder();
+        order.OrderRequest.Referral.CourtListTypeCd = "PSC";
+
+        var result = order.Adapt<OrderViewDto>(_config);
+
+        Assert.Equal("Order", result.CourtListTypeDescription);
+    }
+
+    [Fact]
+    public void Order_To_OrderViewDto_MapsCourtListType_PFA_To_Order()
+    {
+        var order = CreateOrder();
+        order.OrderRequest.Referral.CourtListTypeCd = "PFA";
+
+        var result = order.Adapt<OrderViewDto>(_config);
+
+        Assert.Equal("Order", result.CourtListTypeDescription);
+    }
+
+    [Fact]
+    public void Order_To_OrderViewDto_MapsCourtListType_PFM_To_DeskOrder()
+    {
+        var order = CreateOrder();
+        order.OrderRequest.Referral.CourtListTypeCd = "PFM";
+
+        var result = order.Adapt<OrderViewDto>(_config);
+
+        Assert.Equal("Desk Order", result.CourtListTypeDescription);
+    }
+
+    [Fact]
+    public void Order_To_OrderViewDto_MapsCourtListType_UnknownCode_PassesThrough()
+    {
+        var unknownCode = "XYZ";
+        var order = CreateOrder();
+        order.OrderRequest.Referral.CourtListTypeCd = unknownCode;
+
+        var result = order.Adapt<OrderViewDto>(_config);
+
+        Assert.Equal(unknownCode, result.CourtListTypeDescription);
+    }
+
+    [Fact]
     public void Order_To_OrderViewDto_FormatsReceivedDateCorrectly()
     {
         var date = new DateTime(2026, 1, 23, 10, 30, 0, DateTimeKind.Utc);
@@ -381,6 +450,232 @@ public class OrderMappingTests
         var result = order.Adapt<OrderViewDto>(_config);
 
         Assert.Equal(expectedId, result.Id);
+    }
+
+    #endregion
+
+    #region OrderDto -> JudicialAction Mapping Tests
+
+    [Fact]
+    public void OrderDto_To_JudicialAction_MapsDocumentData_WhenStatusIsApproved()
+    {
+        var expectedBytes = _faker.Random.Bytes(64);
+        var orderDto = CreateOrderDto();
+        orderDto.DocumentData = Convert.ToBase64String(expectedBytes);
+        orderDto.SupportingDocumentData = Convert.ToBase64String(_faker.Random.Bytes(64));
+        orderDto.Status = OrderStatus.Approved;
+
+        var result = orderDto.Adapt<JudicialAction>(_config);
+
+        Assert.Equal(expectedBytes, result.Document);
+    }
+
+    [Fact]
+    public void OrderDto_To_JudicialAction_MapsDocumentData_WhenStatusIsOrderMade()
+    {
+        var expectedBytes = _faker.Random.Bytes(64);
+        var orderDto = CreateOrderDto();
+        orderDto.DocumentData = Convert.ToBase64String(expectedBytes);
+        orderDto.SupportingDocumentData = Convert.ToBase64String(_faker.Random.Bytes(64));
+        orderDto.Status = OrderStatus.OrderMade;
+
+        var result = orderDto.Adapt<JudicialAction>(_config);
+
+        Assert.Equal(expectedBytes, result.Document);
+    }
+
+    [Fact]
+    public void OrderDto_To_JudicialAction_DoesNotMapDocument_WhenStatusIsNotApproved()
+    {
+        var expectedBytes = _faker.Random.Bytes(64);
+        var orderDto = CreateOrderDto();
+        orderDto.DocumentData = Convert.ToBase64String(expectedBytes);
+        orderDto.SupportingDocumentData = Convert.ToBase64String(_faker.Random.Bytes(64));
+        orderDto.Status = OrderStatus.Unapproved;
+
+        var result = orderDto.Adapt<JudicialAction>(_config);
+
+        Assert.Null(result.Document);
+    }
+
+    [Fact]
+    public void OrderDto_To_JudicialAction_DoesNotMapDocument_WhenStatusIsAwaitingDocumentation()
+    {
+        var expectedBytes = _faker.Random.Bytes(64);
+        var orderDto = CreateOrderDto();
+        orderDto.DocumentData = Convert.ToBase64String(expectedBytes);
+        orderDto.SupportingDocumentData = Convert.ToBase64String(_faker.Random.Bytes(64));
+        orderDto.Status = OrderStatus.AwaitingDocumentation;
+
+        var result = orderDto.Adapt<JudicialAction>(_config);
+
+        Assert.Null(result.Document);
+    }
+
+    [Fact]
+    public void OrderDto_To_JudicialAction_FallsBackToSupportingDocumentData_WhenDocumentDataIsNull()
+    {
+        var expectedBytes = _faker.Random.Bytes(64);
+        var orderDto = CreateOrderDto();
+        orderDto.DocumentData = null;
+        orderDto.SupportingDocumentData = Convert.ToBase64String(expectedBytes);
+        orderDto.Status = OrderStatus.Approved;
+
+        var result = orderDto.Adapt<JudicialAction>(_config);
+
+        Assert.Equal(expectedBytes, result.Document);
+    }
+
+    [Fact]
+    public void OrderDto_To_JudicialAction_FallsBackToSupportingDocumentData_WhenDocumentDataIsEmpty()
+    {
+        var expectedBytes = _faker.Random.Bytes(64);
+        var orderDto = CreateOrderDto();
+        orderDto.DocumentData = string.Empty;
+        orderDto.SupportingDocumentData = Convert.ToBase64String(expectedBytes);
+        orderDto.Status = OrderStatus.Approved;
+
+        var result = orderDto.Adapt<JudicialAction>(_config);
+
+        Assert.Equal(expectedBytes, result.Document);
+    }
+
+    [Fact]
+    public void OrderDto_To_JudicialAction_Throws_WhenBothDocumentDataAndSupportingDocumentDataAreNullAndStatusIsApproved()
+    {
+        var orderDto = CreateOrderDto();
+        orderDto.DocumentData = null;
+        orderDto.SupportingDocumentData = null;
+        orderDto.Status = OrderStatus.Approved;
+
+        Assert.Throws<InvalidOperationException>(() => orderDto.Adapt<JudicialAction>(_config));
+    }
+
+    [Fact]
+    public void OrderDto_To_JudicialAction_Throws_WhenDocumentDataIsInvalidBase64()
+    {
+        var orderDto = CreateOrderDto();
+        orderDto.DocumentData = "not-valid-base64!!!";
+        orderDto.Status = OrderStatus.Approved;
+
+        Assert.Throws<InvalidOperationException>(() => orderDto.Adapt<JudicialAction>(_config));
+    }
+
+    [Fact]
+    public void OrderDto_To_JudicialAction_Throws_WhenSupportingDocumentDataIsInvalidBase64()
+    {
+        var orderDto = CreateOrderDto();
+        orderDto.DocumentData = null;
+        orderDto.SupportingDocumentData = "not-valid-base64!!!";
+        orderDto.Status = OrderStatus.Approved;
+
+        Assert.Throws<InvalidOperationException>(() => orderDto.Adapt<JudicialAction>(_config));
+    }
+
+    [Fact]
+    public void OrderDto_To_JudicialAction_MapsSignatureAppliedFromSigned()
+    {
+        var orderDto = CreateOrderDto();
+        orderDto.Signed = true;
+
+        var result = orderDto.Adapt<JudicialAction>(_config);
+
+        Assert.True(result.SignatureApplied);
+    }
+
+    [Fact]
+    public void OrderDto_To_JudicialAction_MapsCommentFromComments()
+    {
+        var expectedComment = _faker.Lorem.Sentence();
+        var orderDto = CreateOrderDto();
+        orderDto.Comments = expectedComment;
+
+        var result = orderDto.Adapt<JudicialAction>(_config);
+
+        Assert.Equal(expectedComment, result.Comment);
+    }
+
+    [Fact]
+    public void OrderDto_To_JudicialAction_SetsEmptyOrderTerms()
+    {
+        var orderDto = CreateOrderDto();
+
+        var result = orderDto.Adapt<JudicialAction>(_config);
+
+        Assert.NotNull(result.OrderTerms);
+        Assert.Empty(result.OrderTerms);
+    }
+
+    [Theory]
+    [InlineData(OrderStatus.Approved, "APPR")]
+    [InlineData(OrderStatus.Unapproved, "NAPP")]
+    [InlineData(OrderStatus.AwaitingDocumentation, "AFDC")]
+    [InlineData(OrderStatus.OrderMade, "ORDM")]
+    public void OrderDto_To_JudicialAction_MapsDecisionCode(OrderStatus status, string expectedCode)
+    {
+        var orderDto = CreateOrderDto();
+        orderDto.Status = status;
+
+        var result = orderDto.Adapt<JudicialAction>(_config);
+
+        Assert.Equal(expectedCode, result.DecisionCode);
+    }
+
+    [Fact]
+    public void OrderDto_To_JudicialAction_SetsNullDecisionCode_ForUnmappedStatus()
+    {
+        var orderDto = CreateOrderDto();
+        orderDto.Status = OrderStatus.Pending;
+
+        var result = orderDto.Adapt<JudicialAction>(_config);
+
+        Assert.Null(result.DecisionCode);
+    }
+
+    [Fact]
+    public void OrderDto_To_JudicialAction_SetsActionDateFromProcessedDate_WhenNotNull()
+    {
+        var expectedDate = _faker.Date.Recent();
+        var orderDto = CreateOrderDto();
+        orderDto.ProcessedDate = expectedDate;
+
+        var result = orderDto.Adapt<JudicialAction>(_config);
+
+        Assert.Equal(expectedDate, result.ActionDate);
+    }
+
+    [Fact]
+    public void OrderDto_To_JudicialAction_SetsDefaultActionDate_WhenProcessedDateIsNull()
+    {
+        var orderDto = CreateOrderDto();
+        orderDto.ProcessedDate = null;
+
+        var result = orderDto.Adapt<JudicialAction>(_config);
+
+        Assert.Equal(default, result.ActionDate);
+    }
+
+    [Fact]
+    public void OrderDto_To_JudicialAction_SetsNullRejectedDate_WhenApproved()
+    {
+        var orderDto = CreateOrderDto();
+        orderDto.Status = OrderStatus.Approved;
+        orderDto.ProcessedDate = _faker.Date.Recent();
+
+        var result = orderDto.Adapt<JudicialAction>(_config);
+
+        Assert.Null(result.RejectedDate);
+    }
+
+    [Fact]
+    public void OrderDto_To_JudicialAction_SetsNullSignedDate_WhenNotSigned()
+    {
+        var orderDto = CreateOrderDto();
+        orderDto.Signed = false;
+
+        var result = orderDto.Adapt<JudicialAction>(_config);
+
+        Assert.Null(result.SignedDate);
     }
 
     #endregion

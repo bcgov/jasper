@@ -58,11 +58,20 @@ namespace Scv.Db.Models
         public const string VIEW_SIDE_BY_SIDE_DOCUMENTS = "VIEW_SIDE_BY_SIDE_DOCUMENTS ";
         public const string ADD_EDIT_OWN_DOCUMENT_ANNOTATIONS_ONLY = "ADD_EDIT_OWN_DOCUMENT_ANNOTATIONS_ONLY ";
 
+        // Transitory Documents
+        public const string LIST_TRANSITORY_DOCUMENTS = "LIST_TRANSITORY_DOCUMENTS";
+        public const string VIEW_TRANSITORY_DOCUMENTS = "VIEW_TRANSITORY_DOCUMENTS";
+        public const string DOWNLOAD_TRANSITORY_DOCUMENTS = "DOWNLOAD_TRANSITORY_DOCUMENTS";
+
+        // Orders
+        public const string VIEW_ORDERS_DASHBOARD = "VIEW_ORDERS_DASHBOARD";
+
         // Others
         public const string ACCESS_DARS = "ACCESS_DARS";
         public const string VIEW_QUICK_LINKS = "VIEW_QUICK_LINKS";
         public const string SET_DEFAULT_HOME_SCREEN = "SET_DEFAULT_HOME_SCREEN";
         public const string ADD_EDIT_OWN_NOTES_ONLY = "ADD_EDIT_OWN_NOTES_ONLY";
+        public const string USE_ENHANCED_COURT_LOCATION = "USE_ENHANCED_COURT_LOCATION";
 
         public static readonly List<Permission> ALL_PERMISIONS =
         [
@@ -351,6 +360,38 @@ namespace Scv.Db.Models
                 IsActive = true
             },
 
+            // Transitory Documents
+            new Permission
+            {
+                Code = LIST_TRANSITORY_DOCUMENTS,
+                Name = "List Transitory Documents",
+                Description = "Permissions to list transitory documents",
+                IsActive = true
+            },
+            new Permission
+            {
+                Code = VIEW_TRANSITORY_DOCUMENTS,
+                Name = "View Transitory Documents",
+                Description = "Permissions to view transitory documents",
+                IsActive = true
+            },
+            new Permission
+            {
+                Code = DOWNLOAD_TRANSITORY_DOCUMENTS,
+                Name = "Download Transitory Documents",
+                Description = "Permissions to download transitory documents",
+                IsActive = true
+            },
+
+            // Orders
+            new Permission
+            {
+                Code = VIEW_ORDERS_DASHBOARD,
+                Name = "View Orders Dashboard",
+                Description = "Permissions to view the 'For Signing' and 'Applications' dashboards",
+                IsActive = true
+            },
+
             // Others
             new Permission
             {
@@ -378,6 +419,13 @@ namespace Scv.Db.Models
                 Code = ADD_EDIT_OWN_NOTES_ONLY,
                 Name = "Add/Edit Own Notes Only",
                 Description = "Permissions to add/edit own notes only",
+                IsActive = true
+            },
+            new Permission
+            {
+                Code = USE_ENHANCED_COURT_LOCATION,
+                Name = "Use Enhanced Court Location",
+                Description = "Permissions to use enhanced court location",
                 IsActive = true
             }
         ];

@@ -9,7 +9,7 @@
             :value="file.key"
             :rounded="fileNumber == file.key ? 't-lg' : false"
             :ripple="false"
-            :to="file.key"
+            :to="String(file.key)"
             hide-slider
             base-color="white"
             color="black"

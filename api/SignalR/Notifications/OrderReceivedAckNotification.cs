@@ -1,50 +1,20 @@
-using System;
-using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
-using Scv.Api.Models;
-using Scv.Api.Models.Order;
 using Scv.Api.Services;
+using Scv.Models;
+using Scv.Models.Order;
 
-namespace Scv.Api.SignalR;
+namespace Scv.Api.SignalR.Notifications;
 
-public class OrderReceivedAckNotification
+public class OrderReceivedAckNotification(
+    INotificationService notificationService,
+    ILogger<OrderReceivedAckNotification> logger)
+    : OrderAckNotificationBase<OrderReceivedNotificationPayload>(notificationService, logger)
 {
-    private readonly INotificationService _notificationService;
-    private readonly ILogger<OrderReceivedAckNotification> _logger;
+    protected override NotificationType NotificationType => NotificationType.ORDER_RECEIVED;
 
-    public OrderReceivedAckNotification(
-        INotificationService notificationService,
-        ILogger<OrderReceivedAckNotification> logger)
-    {
-        _notificationService = notificationService;
-        _logger = logger;
-    }
-
-    public async Task SendAsync(OrderDto order, string userId)
-    {
-        if (string.IsNullOrWhiteSpace(userId))
-        {
-            _logger.LogWarning(
-                "Order received notification skipped. No user found for userId {UserId}.",
-                userId);
-            return;
-        }
-
-        var payload = new OrderReceivedNotificationPayload(
+    protected override OrderReceivedNotificationPayload BuildPayload(OrderDto order)
+        => new(
             order.Id,
             order.OrderRequest.PhysicalFileId.ToString(),
             "Order received.");
-
-        var notification = new NotificationDto<OrderReceivedNotificationPayload>(
-            Type: NotificationType.ORDER_RECEIVED,
-            Timestamp: DateTimeOffset.UtcNow,
-            Payload: payload,
-            ReferenceId: order.Id,
-            OfflineMinutes: 30
-        );
-
-        await _notificationService.NotifyUserWithAckAsync(
-            userId,
-            notification);
-    }
 }

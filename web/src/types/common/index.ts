@@ -104,6 +104,8 @@ export interface UserInfo {
   releaseNotes?: ReleaseNotesInfo | null;
   permissions?: string[];
   groups?: string[];
+  hasSignature: boolean;
+  hasInitials: boolean;
 }
 
 export interface LookupCode {
@@ -170,13 +172,6 @@ export enum CalendarViewEnum {
   WeekView = 'dayGridWeek',
 }
 
-export interface AppearanceDocumentRequest {
-  physicalFileId: string;
-  appearanceId: string;
-  participantId: string;
-  courtClassCd: string;
-}
-
 export interface DocumentBundleResponse {
   binders: Binder[];
   pdfResponse: GeneratePdfResponse;
@@ -187,6 +182,13 @@ export enum OrderReviewStatus {
   Pending = 'Pending',
   Approved = 'Approved',
   AwaitingDocumentation = 'AwaitingDocumentation',
+  OrderMade = 'OrderMade',
+}
+
+export enum OrderPriorityEnum {
+  ProtectionOrders = 'PRO',
+  CourtDirected = 'CRTD',
+  Other = 'OTHR',
 }
 
 export enum RolesEnum {
@@ -207,4 +209,12 @@ export enum ActivityClassEnum {
 export enum NotificationType {
   SYSTEM = 'SYSTEM',
   ORDER_RECEIVED = 'ORDER_RECEIVED',
+  ORDER_SUBMITTED = 'ORDER_SUBMITTED',
+}
+
+export enum OrderCourtLisTypeEnum {
+  PCS = 'PCS', // Small Claims Court List
+  PFA = 'PFA', // Family Court List
+  PSM = 'PSM', // Provincial Court Desk Order Small Claims
+  PFM = 'PFM', // Provincial Court Desk Order Family List
 }

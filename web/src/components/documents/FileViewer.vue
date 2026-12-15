@@ -6,112 +6,165 @@
       <p class="text-center mx-auto">No documents available to display.</p>
     </v-col>
   </v-row>
+  <v-row class="py-12" v-if="loadErrorMessage">
+    <v-col cols="12" md="8" class="mx-auto">
+      <v-alert type="error" border="start" data-testid="viewer-load-error">
+        {{ loadErrorMessage }}
+      </v-alert>
+    </v-col>
+  </v-row>
 
   <ReviewModal
     v-model="showReviewModal"
     :can-approve="canApprove"
-    @reviewOrder="reviewOrder"
+    :review-order="reviewOrder"
   />
-
   <div v-show="!loading" ref="pdf-container" class="pdf-container" />
 </template>
 
 <script setup lang="ts">
+  import type { OrderService } from '@/services';
   import { useCommonStore } from '@/stores';
-  import { onMounted, onUnmounted, ref, inject } from 'vue';
-  import {
-    mdiNotebookOutline,
-    mdiFileDocumentArrowRightOutline,
-  } from '@mdi/js';
-  import { OrderService } from '@/services';
-  import ReviewModal from './ReviewModal.vue';
-  import { OrderReview } from '@/types';
+  import type { OrderReview } from '@/types';
   import { OrderReviewStatus } from '@/types/common';
   import { arrayBufferToBase64 } from '@/utils/utils';
-
-  // Declare NutrientViewer global
-  declare global {
-    const NutrientViewer: any;
-  }
-
-  // Base interfaces for the strategy pattern
-  export interface PDFViewerStrategy<
-    TRawData = any,
-    TProcessedData = any,
-    TAPIResponse = any,
-  > {
-    // Check if there's data available to process
-    hasData(): boolean;
-
-    // Get raw data from the store/source
-    getRawData(): TRawData;
-
-    // Process raw data into format needed for API call
-    processDataForAPI(rawData: TRawData): TProcessedData;
-
-    // Make the API call to generate PDF
-    generatePDF(processedData: TProcessedData): Promise<TAPIResponse>;
-
-    // Extract base64 PDF from API response
-    extractBase64PDF(apiResponse: TAPIResponse): string;
-
-    // Extract page ranges from API response (optional)
-    extractPageRanges(
-      apiResponse: TAPIResponse
-    ): Array<{ start: number; end?: number }> | undefined;
-
-    // Create outline structure from raw data and API response
-    createOutline(rawData: TRawData, apiResponse: TAPIResponse): OutlineItem[];
-
-    // Cleanup function
-    cleanup(): void;
-
-    // Shows options related to reviewing order files
-    showOrderReviewOptions?: boolean;
-
-    reviewOrder?(orderReview: OrderReview): Promise<void>;
-  }
-
-  export interface OutlineItem {
-    title: string;
-    pageIndex?: number;
-    children?: OutlineItem[];
-    isExpanded?: boolean;
-    action?: any;
-  }
+  import axios from 'axios';
+  import type {
+    ContentEditing,
+    Instance,
+    StandaloneConfiguration,
+    ToolbarItem,
+  } from '@nutrient-sdk/viewer';
+  import NutrientViewer from '@nutrient-sdk/viewer';
+  import {
+    computed,
+    defineProps,
+    inject,
+    onMounted,
+    onUnmounted,
+    ref,
+  } from 'vue';
+  import { useRoute } from 'vue-router';
+  import ReviewModal from './ReviewModal.vue';
+  import type { AnyPDFViewerStrategy } from './strategies/PDFStrategyFactory';
+  import type {
+    EmbeddedOutlineAwarePDFViewerStrategy,
+    OutlineItem,
+    PDFViewerInformationContext,
+    PDFViewerToolbarContext,
+  } from './strategies/PDFViewerTypes';
 
   // Props for the generic component
-  interface Props<TStrategy extends PDFViewerStrategy = PDFViewerStrategy> {
+  interface Props<
+    TStrategy extends AnyPDFViewerStrategy = AnyPDFViewerStrategy,
+  > {
     strategy: TStrategy;
   }
 
   const props = defineProps<Props>();
+  const route = useRoute();
   const commonStore = useCommonStore();
   const loading = ref(false);
   const emptyStore = ref(false);
+  const loadErrorMessage = ref('');
   const showReviewModal = ref(false);
   const canApprove = ref<boolean>(false);
+  const sessionId = computed(() => {
+    const value = route.query.sessionId;
+
+    return typeof value === 'string' && value.length > 0 ? value : undefined;
+  });
+  const nutrientViewer = NutrientViewer;
 
   const orderService = inject<OrderService>('orderService');
   if (!orderService) {
     throw new Error('Service(s) is undefined.');
   }
 
-  let instance = {} as any;
+  let instance!: Instance;
+  let hasContentEditorSave = false;
+  let conversionController: AbortController | undefined;
+  let isUnmounted = false;
 
-  const configuration = {
-    container: '.pdf-container',
-    licenseKey: commonStore.appInfo?.nutrientFeLicenseKey ?? '',
+  // Content editor fallback font. Some embedded fonts only have a subset of
+  // glyphs, so unsupported chars show up as tofu boxes. Using Work Sans here
+  // since it's already bundled (see fonts.css) and content editing needs
+  // fonts passed in via customFonts - dynamic font loading doesn't work for it.
+  const contentEditingFallbackFonts = [
+    new NutrientViewer.Font({
+      name: 'WorkSans-Medium.ttf',
+      callback: (fontFileName) =>
+        fetch(`${import.meta.env.BASE_URL}styles/${fontFileName}`).then(
+          (response) => {
+            if (response.status === 200) {
+              return response.blob();
+            }
+            throw new Error(`Failed to load font: ${fontFileName}`);
+          }
+        ),
+    }),
+  ];
+
+  // Force Work Sans for Arial (subset or not) - Nutrient's own Arial is
+  // missing glyphs too. Other fonts untouched.
+  const contentEditingFontMatcher: ContentEditing.FontMatcher = (
+    match,
+    fontInfo,
+    availableFonts
+  ) => {
+    const isSubsetFont = Boolean(fontInfo.subsetInfo);
+    const originalFontName =
+      fontInfo.subsetInfo?.demangledName ?? fontInfo.name;
+    const isArial = [originalFontName, match].some((name) =>
+      name?.toLowerCase().includes('arial')
+    );
+
+    if (!isSubsetFont && !isArial) {
+      return undefined;
+    }
+
+    const fallback = availableFonts.find((font) =>
+      font.family?.toLowerCase().includes('work sans')
+    );
+
+    return fallback ? { font: fallback, size: fontInfo.fontSize } : undefined;
   };
 
-  async function hasImageAnnotation(pageIndex: number) {
+  const configuration: StandaloneConfiguration = {
+    document: '', // This would be overridden by the actual PDF document when loaded.
+    container: '.pdf-container',
+    licenseKey: commonStore.appInfo?.nutrientFeLicenseKey ?? '',
+    useCDN: true,
+    styleSheets: [`${import.meta.env.BASE_URL}styles/nutrient-toolbar.css`],
+    customFonts: contentEditingFallbackFonts,
+    contentEditingFontMatcher,
+  };
+
+  async function hasImageAnnotation(
+    pageIndex: number,
+    requiredDescriptions: string[] | undefined
+  ) {
     const annotations = await instance.getAnnotations(pageIndex);
-    return annotations.filter((a) => a.contentType?.includes('image')).size > 0;
+    return (
+      annotations.filter((a) => {
+        if (!(a instanceof nutrientViewer.Annotations.ImageAnnotation)) {
+          return false;
+        }
+        return (
+          a.contentType?.includes('image') &&
+          (!requiredDescriptions ||
+            (a.description !== null &&
+              requiredDescriptions.includes(a.description)))
+        );
+      }).size > 0
+    );
   }
 
   async function checkDocumentForAnnotations() {
+    const requiredDescriptions =
+      props.strategy.getRequiredApprovalAnnotations?.();
     for (let i = 0; i < instance.totalPageCount; i++) {
-      if (await hasImageAnnotation(i)) return true;
+      if (await hasImageAnnotation(i, requiredDescriptions)) return true;
     }
     return false;
   }
@@ -120,11 +173,36 @@
     canApprove.value = await checkDocumentForAnnotations();
   }
 
+  async function hasUserAnnotations(pageIndex: number) {
+    const annotations = await instance.getAnnotations(pageIndex);
+    return annotations.some(
+      (a) =>
+        !(a instanceof nutrientViewer.Annotations.WidgetAnnotation) &&
+        !(a instanceof nutrientViewer.Annotations.LinkAnnotation)
+    );
+  }
+
+  // Content editor saves are document-wide, so any save counts as touching the appended page.
+  // Returns undefined when the document has no appended page.
+  async function isAppendedPageEdited(): Promise<boolean | undefined> {
+    const appendedPageIndex = props.strategy.getAppendedPageIndex?.(
+      instance.totalPageCount
+    );
+    if (appendedPageIndex === undefined || appendedPageIndex < 1) {
+      return undefined;
+    }
+
+    return (
+      hasContentEditorSave || (await hasUserAnnotations(appendedPageIndex))
+    );
+  }
+
   const loadNutrient = async () => {
     loading.value = true;
     emptyStore.value = false;
+    loadErrorMessage.value = '';
 
-    if (!props.strategy.hasData()) {
+    if (!props.strategy.hasData(sessionId.value)) {
       loading.value = false;
       emptyStore.value = true;
       return;
@@ -132,136 +210,335 @@
 
     try {
       // Follow the strategy pattern workflow
-      const rawData = props.strategy.getRawData();
+      const rawData = props.strategy.getRawData(sessionId.value);
       const processedData = props.strategy.processDataForAPI(rawData);
-      const apiResponse = await props.strategy.generatePDF(processedData);
+      conversionController = new AbortController();
+      const pdfPromise = props.strategy.generatePDF(
+        processedData,
+        conversionController.signal
+      );
+
+      // Recommended to preload the worker for better performance.
+      void nutrientViewer.preloadWorker(configuration).catch((error) => {
+        console.warn('Nutrient worker preload failed:', error);
+      });
+
+      const [apiResponse] = await Promise.all([
+        pdfPromise,
+        props.strategy.initialize?.(),
+      ]);
+
+      if (isUnmounted) return;
 
       loading.value = false;
 
-      // Create outline and load PDF viewer
-      const outline = props.strategy.createOutline(rawData, apiResponse);
       const base64Pdf = props.strategy.extractBase64PDF(apiResponse);
 
-      const nutrientOutline = createNutrientOutline(outline);
-
-      const openInfoItem = {
-        type: 'custom',
-        id: 'open-information',
-        title: 'Supporting information',
-        icon: `<svg><path d="${mdiNotebookOutline}"/></svg>`,
-        onPress: () => {
-          let firstPhysicalFileId: string | undefined;
-          let isCriminal: boolean | undefined;
-          Object.values(rawData).forEach((personDocuments) => {
-            Object.values(personDocuments as any)
-              .flat()
-              .forEach((doc: any) => {
-                if (doc?.physicalFileId) {
-                  firstPhysicalFileId ??= doc.physicalFileId;
-                }
-                if (doc?.request?.data?.isCriminal !== undefined) {
-                  isCriminal ??= doc.request.data.isCriminal;
-                }
-              });
-          });
-
-          window.open(
-            `${isCriminal ? 'criminal-file/' : 'civil-file/'}${firstPhysicalFileId}`,
-            'relatedCaseInfo'
-          );
-        },
-      };
-
-      const reviewItem = {
-        type: 'custom',
-        id: 'open-document-review',
-        title: 'Open document review',
-        icon: `<svg><path d="${mdiFileDocumentArrowRightOutline}"/></svg>`,
-        onPress: () => {
-          showReviewModal.value = true;
-        },
-      };
-
-      instance = await NutrientViewer.load({
+      instance = await nutrientViewer.load({
         ...configuration,
         document: `data:application/pdf;base64,${base64Pdf}`,
       });
 
-      instance.setDocumentOutline(nutrientOutline);
+      // Default the built-in line tool's stroke color to red instead of blue.
+      instance.setAnnotationPresets((presets) => ({
+        ...presets,
+        line: {
+          ...presets.line,
+          strokeColor: nutrientViewer.Color.RED,
+        },
+        text: {
+          ...presets.text,
+          font: 'Calibri',
+          fontSize: 14,
+        },
+      }));
+
+      await applyDocumentOutline(rawData, apiResponse);
+
       instance.setViewState((viewState) =>
-        viewState.set(
-          'sidebarMode',
-          NutrientViewer.SidebarMode.DOCUMENT_OUTLINE
-        )
+        viewState
+          .set('sidebarMode', nutrientViewer.SidebarMode.DOCUMENT_OUTLINE)
+          .set('keepSelectedTool', true)
       );
-      instance.setToolbarItems((items: any) => {
-        if (props.strategy.showOrderReviewOptions) {
-          items.push(openInfoItem, reviewItem);
-        }
-        return items;
-      });
+
+      addCustomToolbarItems(rawData);
 
       // Listen for annotation changes to update canApprove
       instance.addEventListener('annotations.create', updateCanApprove);
       instance.addEventListener('annotations.update', updateCanApprove);
       instance.addEventListener('annotations.delete', updateCanApprove);
+      instance.addEventListener('document.change', (operations) => {
+        if (operations?.some((o) => o.type === 'contentEditorSave')) {
+          hasContentEditorSave = true;
+
+          // Saving a content edit resets the sidebar to the PDF's raw embedded outline; reapply ours.
+          void applyDocumentOutline(rawData, apiResponse).catch((error) => {
+            console.warn(
+              'Failed to reapply document outline after content editing save:',
+              error
+            );
+          });
+        }
+      });
 
       // Check if document can be approved initially
       await updateCanApprove();
     } catch (error) {
+      if (isUnmounted || axios.isCancel(error)) return;
       console.error('Error loading PDF:', error);
       loading.value = false;
-      emptyStore.value = true;
+      emptyStore.value = false;
+      loadErrorMessage.value =
+        props.strategy.getLoadErrorMessage?.(error) ??
+        'The document could not be loaded. Please try again.';
     }
   };
 
   const createNutrientOutline = (outlineData: OutlineItem[]): any => {
-    return NutrientViewer.Immutable.List(
+    return nutrientViewer.Immutable.List(
       outlineData.map((item) => createOutlineElement(item))
     );
+  };
+
+  // Applies our curated outline. Re-run after content editing saves, since
+  // saving resets the sidebar to the PDF's raw embedded outline.
+  const applyDocumentOutline = async (
+    rawData: unknown,
+    apiResponse: unknown
+  ): Promise<void> => {
+    if (supportsEmbeddedOutline(props.strategy)) {
+      const outline = props.strategy.createOutlineWithEmbeddedOutline(
+        rawData,
+        apiResponse,
+        await getEmbeddedOutline()
+      );
+
+      if (outline?.length) {
+        const nutrientOutline = createNutrientOutline(outline);
+        await instance.setDocumentOutline(nutrientOutline);
+      }
+    } else {
+      const outline = props.strategy.createOutline(rawData, apiResponse) ?? [];
+      const nutrientOutline = createNutrientOutline(outline);
+      await instance.setDocumentOutline(nutrientOutline);
+    }
+  };
+
+  const resolveInformationContext = (
+    rawData: unknown
+  ): PDFViewerInformationContext | undefined => {
+    const strategyContext = props.strategy.resolveInformationContext?.(rawData);
+
+    if (strategyContext) {
+      return strategyContext;
+    }
+
+    for (const item of getKnownRawItems(rawData)) {
+      const itemContext = resolveInformationContextFromItem(item);
+
+      if (itemContext) {
+        return itemContext;
+      }
+    }
+
+    return undefined;
+  };
+
+  const getKnownRawItems = (rawData: unknown): unknown[] => {
+    if (Array.isArray(rawData)) {
+      return rawData;
+    }
+
+    if (!isRecord(rawData)) {
+      return [];
+    }
+
+    return Object.values(rawData).flatMap((value) => {
+      if (Array.isArray(value)) {
+        return value;
+      }
+
+      if (!isRecord(value)) {
+        return [];
+      }
+
+      return Object.values(value).flatMap((nestedValue) =>
+        Array.isArray(nestedValue) ? nestedValue : []
+      );
+    });
+  };
+
+  const resolveInformationContextFromItem = (
+    item: unknown
+  ): PDFViewerInformationContext | undefined => {
+    if (!isRecord(item)) {
+      return undefined;
+    }
+
+    const physicalFileId = getString(item.physicalFileId);
+    const request = item.request;
+    const requestData = isRecord(request) ? request.data : undefined;
+
+    if (physicalFileId && isRecord(requestData)) {
+      return {
+        physicalFileId,
+        isCriminal: requestData.isCriminal === true,
+      };
+    }
+
+    const appearance = item.appearance;
+    if (isRecord(appearance)) {
+      const appearanceFileId =
+        physicalFileId || getString(appearance.physicalFileId);
+
+      if (appearanceFileId) {
+        return {
+          physicalFileId: appearanceFileId,
+          isCriminal: true,
+        };
+      }
+    }
+
+    const labels = item.labels;
+    if (physicalFileId && isRecord(labels)) {
+      return {
+        physicalFileId,
+        isCriminal: getString(labels.isCriminal)?.toLowerCase() === 'true',
+      };
+    }
+
+    return undefined;
+  };
+
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null;
+
+  const getString = (value: unknown): string | undefined =>
+    typeof value === 'string' && value.length > 0 ? value : undefined;
+
+  const supportsEmbeddedOutline = (
+    strategy: AnyPDFViewerStrategy
+  ): strategy is AnyPDFViewerStrategy &
+    EmbeddedOutlineAwarePDFViewerStrategy<unknown, unknown> => {
+    return (
+      typeof (strategy as { createOutlineWithEmbeddedOutline?: unknown })
+        .createOutlineWithEmbeddedOutline === 'function'
+    );
+  };
+
+  const getEmbeddedOutline = async (): Promise<OutlineItem[] | undefined> => {
+    if (typeof instance.getDocumentOutline !== 'function') {
+      console.warn(
+        'Embedded outline API is unavailable; continuing without embedded outline.'
+      );
+      return undefined;
+    }
+
+    try {
+      const embeddedOutline = await instance.getDocumentOutline();
+      const outlineItems = convertOutlineListToItems(embeddedOutline);
+
+      return outlineItems.length > 0 ? outlineItems : undefined;
+    } catch (error) {
+      console.warn(
+        'Failed to extract embedded outline; continuing without embedded outline.',
+        error
+      );
+      return undefined;
+    }
+  };
+
+  const convertOutlineListToItems = (outlineList: any): OutlineItem[] => {
+    const outlineElements = Array.isArray(outlineList)
+      ? outlineList
+      : (outlineList?.toArray?.() ?? Array.from(outlineList ?? []));
+
+    return outlineElements.map((element: any) =>
+      convertOutlineElementToItem(element)
+    );
+  };
+
+  const convertOutlineElementToItem = (element: any): OutlineItem => {
+    if (!element || typeof element.title !== 'string') {
+      throw new TypeError('Embedded outline element is malformed.');
+    }
+
+    const childItems = convertOutlineListToItems(element.children);
+    const actionPageIndex = element.action?.pageIndex;
+
+    return {
+      title: element.title,
+      pageIndex:
+        typeof actionPageIndex === 'number' ? actionPageIndex : undefined,
+      isExpanded: element.isExpanded,
+      children: childItems.length > 0 ? childItems : undefined,
+    };
   };
 
   const createOutlineElement = (item: OutlineItem): any => {
     const baseElement = {
       title: item.title,
-      action:
-        item.pageIndex !== undefined
-          ? new NutrientViewer.Actions.GoToAction({ pageIndex: item.pageIndex })
-          : undefined,
+      action: createOutlineAction(item.pageIndex),
+      isExpanded: true,
     };
 
     if (item.children?.length) {
-      return new NutrientViewer.OutlineElement({
+      return new nutrientViewer.OutlineElement({
         ...baseElement,
-        isExpanded: item.isExpanded ?? true,
-        children: NutrientViewer.Immutable.List(
+        children: nutrientViewer.Immutable.List(
           item.children.map((child) => createOutlineElement(child))
         ),
       });
     }
 
-    return new NutrientViewer.OutlineElement(baseElement);
+    return new nutrientViewer.OutlineElement(baseElement);
+  };
+
+  const createOutlineAction = (pageIndex: number | undefined): any => {
+    if (pageIndex === undefined) {
+      return undefined;
+    }
+
+    return new nutrientViewer.Actions.GoToAction({ pageIndex });
   };
 
   const reviewOrder = async (orderReview: OrderReview) => {
-    showReviewModal.value = false;
     if (!props.strategy.reviewOrder) {
       return;
     }
-    // Check if strategy supports order review
-    try {
-      // If the user approved the Order and did not upload a supporting document, export the flattened PDF
-      if (
-        orderReview.status === OrderReviewStatus.Approved &&
-        !orderReview.supportingDocumentData
-      ) {
-        const arrayBuffer = await instance.exportPDF({ flatten: true });
-        orderReview.documentData = arrayBufferToBase64(arrayBuffer);
-      }
-      await props.strategy.reviewOrder(orderReview);
-    } catch (error) {
-      console.error('Error reviewing order:', error);
+
+    // If the user 'submitted' the Order and did not upload a supporting document, export the flattened PDF
+    if (
+      (orderReview.status === OrderReviewStatus.Approved ||
+        orderReview.status === OrderReviewStatus.OrderMade) &&
+      !orderReview.supportingDocumentData
+    ) {
+      const arrayBuffer = await instance.exportPDF({ flatten: true });
+      orderReview.documentData = arrayBufferToBase64(arrayBuffer);
+      orderReview.isAppendedPageDirty = await isAppendedPageEdited();
     }
+    await props.strategy.reviewOrder(orderReview);
+  };
+
+  const addCustomToolbarItems = (rawData: unknown) => {
+    const context: PDFViewerToolbarContext = {
+      instance,
+      nutrientViewer,
+      rawData,
+      resolveInformationContext,
+      openReviewModal: () => {
+        showReviewModal.value = true;
+      },
+      updateCanApprove,
+    };
+
+    instance.setToolbarItems((items: ToolbarItem[]) => {
+      // Add custom toolbar items based on the strategy and context
+      const allItems =
+        props.strategy.setToolbarItems?.(items, context) ?? items;
+
+      return arrangeToolbarItems(allItems);
+    });
   };
 
   onMounted(() => {
@@ -269,13 +546,56 @@
   });
 
   onUnmounted(() => {
-    if (NutrientViewer) {
-      NutrientViewer.unload('.pdf-container');
+    isUnmounted = true;
+    conversionController?.abort();
+    if (instance) {
+      nutrientViewer.unload(instance);
     }
     if (props.strategy.cleanup) {
-      props.strategy.cleanup();
+      props.strategy.cleanup(sessionId.value);
     }
   });
+
+  const arrangeToolbarItems = (allItems: ToolbarItem[]): ToolbarItem[] => {
+    // Desired order of default toolbar items
+    const desiredTypes: ToolbarItem['type'][] = [
+      'line',
+      'arrow',
+      'rectangle',
+      'ellipse',
+      'polygon',
+      'cloudy-polygon',
+      'polyline',
+      'ink',
+      'highlighter',
+      'text-highlighter',
+      'ink-eraser',
+      'content-editor',
+      'search',
+      'export-pdf',
+    ];
+
+    // Create the ordered block, preserving existing items and adding missing ones.
+    const desiredTypeSet = new Set(desiredTypes);
+    const desiredItems: ToolbarItem[] = desiredTypes.map(
+      (type) => allItems.find((item) => item.type === type) ?? { type }
+    );
+
+    // Keep the remaining items (those not part of the block) in their original order.
+    const remainingItems = allItems.filter(
+      (item) => !desiredTypeSet.has(item.type)
+    );
+
+    // Insert the sequence just after the text tool (or append if absent).
+    const textIndex = remainingItems.findIndex((item) => item.type === 'text');
+    const insertAt = textIndex === -1 ? remainingItems.length : textIndex + 1;
+
+    return [
+      ...remainingItems.slice(0, insertAt),
+      ...desiredItems,
+      ...remainingItems.slice(insertAt),
+    ];
+  };
 </script>
 
 <style scoped>

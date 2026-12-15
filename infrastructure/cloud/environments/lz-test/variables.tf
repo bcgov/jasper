@@ -86,23 +86,6 @@ variable "delete_protection_enabled" {
   default     = true
 }
 
-variable "mongo_node_count" {
-  description = "Number of instances in the DocDB cluster"
-  type        = number
-  default     = 1
-}
-
-variable "mongo_instance_type" {
-  description = "Instance type for the DocDB instances"
-  type        = string
-  default     = "db.t3.medium"
-}
-
-variable "mongousername" {
-  description = "Username for the MongoDB admin user"
-  type        = string
-}
-
 variable "alarm_recipients" {
   description = "List of email addresses to receive alarm notifications"
   type        = list(string)
@@ -180,4 +163,40 @@ variable "lambda_retry_attempts" {
 variable "lza_log_archive_account_id" {
   description = "LZA Log Archive Account ID for centralized ALB logging"
   type        = string
+}
+
+variable "use_existing_mongo_tls_secret" {
+  description = "Use an existing Mongo TLS secret instead of creating one"
+  type        = bool
+  default     = false
+}
+
+variable "existing_mongo_tls_secret_name" {
+  description = "Optional existing Mongo TLS secret name"
+  type        = string
+  default     = ""
+}
+
+variable "use_mongo_tls_pem" {
+  description = "If true, the provided TLS PEM will be used to connect to MongoDB. If false, the TLS PEM will not be used."
+  type        = bool
+  default     = false
+}
+
+variable "notify_priority_types" {
+  description = "Comma-separated priority types (PRO, CRTD, OTHR) that trigger order email notifications. Empty means regardless of priority."
+  type        = string
+  default     = ""
+}
+
+variable "notify_order_types" {
+  description = "Comma-separated order types (Order, Desk Order) that trigger order email notifications. Empty means both."
+  type        = string
+  default     = ""
+}
+
+variable "notify_court_classes" {
+  description = "Comma-separated court classes (F, C) that trigger order email notifications. Empty means both."
+  type        = string
+  default     = ""
 }

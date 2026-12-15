@@ -1,14 +1,15 @@
-﻿using Mapster;
-using Scv.Api.Helpers.Extensions;
-using Scv.Api.Models.AccessControlManagement;
-using Scv.Api.Models.Configuration;
+﻿using System.Collections.Generic;
+using Mapster;
+using Scv.Core.Helpers.Extensions;
 using Scv.Db.Models;
+using Scv.Models.AccessControlManagement;
+using Scv.Models.Configuration;
 
 namespace Scv.Api.Infrastructure.Mappings;
 
 public class AccessControlManagementMapping : IRegister
 {
-    public void Register(TypeAdapterConfig config)
+    public static void Register(TypeAdapterConfig config)
     {
         config.NewConfig<Permission, PermissionDto>();
 
@@ -28,10 +29,12 @@ public class AccessControlManagementMapping : IRegister
             .Map(dest => dest.RoleIds, src => src.RoleIds.DistinctList())
             .IgnoreNullValues(true);
 
-        config.NewConfig<User, UserDto>();
+        config.NewConfig<User, UserDto>()
+            .Map(dest => dest.RoleIds, src => src.RoleIds ?? new List<string>());
 
         config.NewConfig<UserDto, User>()
             .Map(dest => dest.GroupIds, src => src.GroupIds.DistinctList())
+            .Map(dest => dest.RoleIds, src => src.RoleIds.DistinctList())
             .AfterMapping((src, dest) =>
             {
                 if (!string.IsNullOrEmpty(src.Email))
@@ -44,5 +47,10 @@ public class AccessControlManagementMapping : IRegister
         config.NewConfig<ConstantDto, Constant>()
             .Map(dest => dest.Values, src => src.Values.DistinctList())
             .IgnoreNullValues(true);
+    }
+
+    void IRegister.Register(TypeAdapterConfig config)
+    {
+        Register(config);
     }
 }

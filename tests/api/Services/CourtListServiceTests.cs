@@ -16,11 +16,11 @@ using Moq;
 using PCSSCommon.Clients.ReportServices;
 using PCSSCommon.Clients.SearchDateServices;
 using PCSSCommon.Models;
-using Scv.Api.Helpers;
-using Scv.Api.Helpers.Extensions;
 using Scv.Api.Infrastructure.Mappings;
-using Scv.Api.Models.CourtList;
 using Scv.Api.Services;
+using Scv.Core.Helpers;
+using Scv.Core.Helpers.Extensions;
+using Scv.Models.CourtList;
 using Xunit;
 using static PCSSCommon.Models.ActivityClassUsage;
 using JasperRole = Scv.Db.Models.Role;
@@ -251,7 +251,7 @@ public class CourtListServiceTests : ServiceTestBase
         // Arrange
         var (courtListService, _, _, _) = SetupCourtListService(JasperRole.RAJ);
         var lookAheadWindow = 30;
-        var today = DateTime.Now.ToClientTimezone().Date;
+        var today = BcTimeZone.Today;
         var proceedingDate = today.AddDays(lookAheadWindow + 1);
         var judgeId = _faker.Random.Int();
 
@@ -274,7 +274,7 @@ public class CourtListServiceTests : ServiceTestBase
         // Arrange
         var (courtListService, _, _, mockSearchDateClient) = SetupCourtListService();
         var lookAheadWindow = 30;
-        var today = DateTime.Now.ToClientTimezone().Date;
+        var today = BcTimeZone.Today;
         var proceedingDate = today.AddDays(lookAheadWindow - 1);
         var judgeId = _faker.Random.Int();
         var mockResult = new ActivityClassUsage.ActivityAppearanceResultsCollection

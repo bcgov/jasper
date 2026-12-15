@@ -41,12 +41,14 @@ data "aws_security_group" "data_sg" {
 
 # Create Secrets placeholder for Secrets Manager
 module "secrets_manager" {
-  source                = "../../modules/SecretsManager"
-  environment           = var.environment
-  app_name              = var.app_name
-  region                = var.region
-  kms_key_arn           = module.initial.kms_key_arn
-  rotate_key_lambda_arn = module.lambda.lambda_functions["rotate-key"].arn
+  source                         = "../../modules/SecretsManager"
+  environment                    = var.environment
+  app_name                       = var.app_name
+  region                         = var.region
+  kms_key_arn                    = module.initial.kms_key_arn
+  rotate_key_lambda_arn          = module.lambda.lambda_functions["rotate-key"].arn
+  use_existing_mongo_tls_secret  = var.use_existing_mongo_tls_secret
+  existing_mongo_tls_secret_name = var.existing_mongo_tls_secret_name
 }
 
 # Create RDS Database
@@ -61,19 +63,6 @@ module "rds" {
   kms_key_arn    = module.initial.kms_key_arn
   rds_db_ca_cert = var.rds_db_ca_cert
   all_subnet_ids = module.subnets.all_subnet_ids
-}
-
-module "mongodb" {
-  source                    = "../../modules/MongoDocDB"
-  environment               = var.environment
-  data_subnets_ids          = module.subnets.data_subnets_ids
-  kms_key_id                = module.initial.kms_key_arn
-  app_sg_id                 = data.aws_security_group.app_sg.id
-  delete_protection_enabled = var.delete_protection_enabled
-  mongo_node_count          = var.mongo_node_count
-  mongo_instance_type       = var.mongo_instance_type
-  mongousername             = var.mongousername
-  app_name                  = var.app_name
 }
 
 # Create IAM Roles/Policies
@@ -114,14 +103,14 @@ module "tg_web" {
 }
 
 module "tg_api" {
-  source            = "../../modules/TargetGroup"
-  environment       = var.environment
-  app_name          = var.app_name
-  name              = "api"
-  port              = 5000
-  health_check_path = "/api/test/headers"
-  vpc_id            = data.aws_vpc.vpc.id
-  protocol          = "HTTP"
+  source                     = "../../modules/TargetGroup"
+  environment                = var.environment
+  app_name                   = var.app_name
+  name                       = "api"
+  port                       = 5000
+  health_check_path          = "/api/test/headers"
+  vpc_id                     = data.aws_vpc.vpc.id
+  protocol                   = "HTTP"
   stickiness_enabled         = true
   stickiness_cookie_duration = 36000
 }
@@ -262,6 +251,12 @@ module "ecs_web_td" {
   log_group_name         = module.ecs_web_td_log_group.log_group.name
   cpu                    = var.web_ecs_config.cpu
   memory_size            = var.web_ecs_config.memory_size
+  env_variables = [
+    {
+      name  = "ENABLE_SNOWPLOW"
+      value = "true"
+    }
+  ]
 }
 
 # SNS Topic for ECS Alerts
@@ -308,6 +303,10 @@ module "ecs_api_td" {
         value = var.region
       },
       {
+        name  = "DEPLOYMENT_ENVIRONMENT"
+        value = var.environment
+      },
+      {
         name  = "AWS_GET_ASSIGNED_CASES_LAMBDA_NAME"
         value = "${module.lambda.lambda_functions["get-assigned-cases-request"].name}"
       },
@@ -323,8 +322,24 @@ module "ecs_api_td" {
         name  = "AWS_LAMBDA_RETRY_ATTEMPTS"
         value = var.lambda_retry_attempts
       },
+      {
+        name  = "MONGODB_USE_TLS_PEM"
+        value = tostring(var.use_mongo_tls_pem)
+      },
+      {
+        name  = "NOTIFY_PRIORITY_TYPES"
+        value = var.notify_priority_types
+      },
+      {
+        name  = "NOTIFY_ORDER_TYPES"
+        value = var.notify_order_types
+      },
+      {
+        name  = "NOTIFY_COURT_CLASSES"
+        value = var.notify_court_classes
+      }
     ],
-    # ClamAV connection settings - Only injected when the sidecar is enabled
+    # ClamAV connection settings - only injected when the sidecar is enabled
     var.clamav_config != null ? [
       {
         name  = "CLAM_AV__HOST"

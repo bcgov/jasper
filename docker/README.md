@@ -6,6 +6,8 @@ Hot reloading is configured in both frontend and backend so developers can see t
 
 Ensure `Docker` and `Dev Containers` extenion (`ms-vscode-remote.remote-containers`) is installed in your machine.
 
+The dev container joins the application's `jasper_default` Docker network. If the network does not exist, the dev container's `initializeCommand` creates it on the host with the Docker Compose labels, so `./manage start` reuses it.
+
 ## Steps
 
 1. Launch code in VSCode.
@@ -24,6 +26,7 @@ Ensure `Docker` and `Dev Containers` extenion (`ms-vscode-remote.remote-containe
 
 ## Notes
 
+- The repository dev container uses Ubuntu 24.04 (`noble`) because the pinned Docker feature does not support Ubuntu 26.04 (`resolute`).
 - DevContainer will fail to build/rebuild when connected to the BC Gov's VPN.
 
 - You may find this command handy when wiping all unused containers, volumes, networks and images.

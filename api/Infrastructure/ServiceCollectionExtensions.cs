@@ -1,8 +1,9 @@
 ﻿using System;
 using System.Linq;
-using System.Collections.Generic;
 using System.Net.Http;
 using System.Reflection;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
 using Amazon;
 using Amazon.Lambda;
 using Azure.Identity;
@@ -27,28 +28,33 @@ using Microsoft.Graph;
 using MongoDB.Driver;
 using nClam;
 using PostgreSQL.ListenNotify.DependencyInjection;
-using Scv.Api.Infrastructure.HealthChecks;
 using Scv.Api.Documents;
+using Scv.Api.Documents.Conversion;
+using Scv.Api.Documents.Extractors;
 using Scv.Api.Documents.Parsers;
 using Scv.Api.Documents.Strategies;
-using Scv.Api.Helpers;
-using Scv.Api.Helpers.Extensions;
 using Scv.Api.Infrastructure.Authentication;
 using Scv.Api.Infrastructure.Authorization;
 using Scv.Api.Infrastructure.Encryption;
-using Scv.Api.Infrastructure.Handler;
 using Scv.Api.Infrastructure.Hangfire;
+using Scv.Api.Infrastructure.HealthChecks;
 using Scv.Api.Infrastructure.Options;
 using Scv.Api.Jobs;
-using Scv.Api.Models.AccessControlManagement;
 using Scv.Api.Processors;
-using Scv.Api.Repositories;
-using Scv.Api.SignalR;
 using Scv.Api.Services;
 using Scv.Api.Services.Files;
+using Scv.Api.SignalR;
+using Scv.Api.SignalR.Notifications;
+using Scv.Core.Exceptions;
+using Scv.Core.Handler;
+using Scv.Core.Helpers.Extensions;
+using Scv.Core.Infrastructure;
+using Scv.Cso.Infrastructure.Options;
 using Scv.Db.Contexts;
+using Scv.Db.Interceptors;
 using Scv.Db.Repositories;
 using Scv.Db.Seeders;
+using Scv.Models.AccessControlManagement;
 using BasicAuthenticationHeaderValue = JCCommon.Framework.BasicAuthenticationHeaderValue;
 using CSOJudicialServices = CSOCommon.Clients.JudicialServices;
 using LogNotesServices = DARSCommon.Clients.LogNotesServices;
@@ -65,8 +71,8 @@ using PCSSPersonServices = PCSSCommon.Clients.PersonServices;
 using PCSSReportServices = PCSSCommon.Clients.ReportServices;
 using PCSSSearchDateServices = PCSSCommon.Clients.SearchDateServices;
 using PCSSTimebankServices = PCSSCommon.Clients.TimebankServices;
+using TdDocumentsServices = TDCommon.Clients.DocumentsServices;
 using TranscriptsServices = DARSCommon.Clients.TranscriptsServices;
-using Scv.Api.Helpers.Exceptions;
 
 namespace Scv.Api.Infrastructure
 {
@@ -82,13 +88,36 @@ namespace Scv.Api.Infrastructure
             licenseManager.RegisterKEY(configuration.GetValue<string>("NUTRIENT_BE_LICENSE_KEY"));
 
             services.AddScoped<IDocumentMerger, DocumentMerger>();
+            services.AddScoped<IPdfPageEditor, PdfPageEditor>();
             services.AddScoped<IDocumentRetriever, DocumentRetriever>();
             services.AddScoped<IDocumentConverter, DocumentConverter>();
+            services.AddSingleton<DocumentConversionConcurrencyLimiter>();
+            services.AddSingleton<IDocumentPdfFallbackPolicy, DocumentPdfFallbackPolicy>();
+            services.AddSingleton<IValidateOptions<DocumentConversionOptions>, DocumentConversionOptionsValidator>();
+            services.AddSingleton<IDocumentConversionSecurityPreflight, DocumentConversionSecurityPreflight>();
+            services.AddSingleton<IDocumentProcessRunner, DocumentProcessRunner>();
+            services.AddSingleton<LibreOfficeConversionConcurrencyLimiter>();
+            services.AddSingleton<IDocumentPdfConversionStrategy, OfficeImoPdfConversionStrategy>();
+            services.AddSingleton<IDocumentPdfConversionStrategy, LibreOfficePdfConversionStrategy>();
+            services.AddSingleton<IDocumentPdfConversionStrategy, MagickDocumentPdfConversionStrategy>();
+            services.AddSingleton<DocumentPdfRouteTable>();
+            services.AddSingleton<IDocumentPdfRouteTable>(provider => provider.GetRequiredService<DocumentPdfRouteTable>());
+            services.AddHostedService(provider => provider.GetRequiredService<DocumentPdfRouteTable>());
+            services.AddSingleton<DocumentPdfConversionPipeline>();
+            services.AddScoped<IDocumentPdfConversionService, DocumentPdfConversionService>();
+            services.AddScoped<IPdfMergePreparationStrategyResolver, PdfMergePreparationStrategyResolver>();
+            services.AddScoped<IPdfMergePreparationStrategy, TransitoryDocumentPdfMergePreparationStrategy>();
+            services.AddScoped<IPdfMergePreparationStrategy, DefaultPdfMergePreparationStrategy>();
             services.AddScoped<IDocumentStrategy, FileStrategy>();
             services.AddScoped<IDocumentStrategy, ROPStrategy>();
             services.AddScoped<IDocumentStrategy, ReportStrategy>();
             services.AddScoped<IDocumentStrategy, CourtSummaryReportStrategy>();
             services.AddScoped<IDocumentStrategy, TranscriptStrategy>();
+            services.AddScoped<IDocumentStrategy, TransitoryDocumentStrategy>();
+            services.AddScoped<IDocumentStrategy, OrderDocumentStrategy>();
+
+            services.AddScoped<IDeskOrderDetailsExtractor, DeskOrderDetailsExtractor>();
+            services.AddScoped<ICsoTextSanitizer, CsoTextSanitizer>();
         }
 
         public static IServiceCollection AddMapster(this IServiceCollection services, Action<TypeAdapterConfig> options = null)
@@ -108,6 +137,8 @@ namespace Scv.Api.Infrastructure
         {
             var connectionString = configuration.GetValue<string>("MONGODB_CONNECTION_STRING");
             var dbName = configuration.GetValue<string>("MONGODB_NAME");
+            var mongoTlsPem = configuration.GetValue<string>("MONGODB_TLS_PEM");
+            var useMongoTlsPem = configuration.GetValue<bool>("MONGODB_USE_TLS_PEM");
 
             if (string.IsNullOrWhiteSpace(connectionString) || string.IsNullOrWhiteSpace(dbName))
             {
@@ -118,6 +149,61 @@ namespace Scv.Api.Infrastructure
             {
                 var logger = m.GetRequiredService<ILogger<MongoClient>>();
                 var settings = MongoClientSettings.FromConnectionString(connectionString);
+
+                if (useMongoTlsPem && !string.IsNullOrWhiteSpace(mongoTlsPem))
+                {
+                    var pemValue = mongoTlsPem;
+
+                    try
+                    {
+                        using var jsonDoc = JsonDocument.Parse(mongoTlsPem);
+                        if (jsonDoc.RootElement.ValueKind == JsonValueKind.Object)
+                        {
+                            if (jsonDoc.RootElement.TryGetProperty("pem", out var pemProperty))
+                            {
+                                pemValue = pemProperty.GetString();
+                            }
+                            else if (jsonDoc.RootElement.TryGetProperty("ca", out var caProperty))
+                            {
+                                pemValue = caProperty.GetString();
+                            }
+                        }
+                    }
+                    catch (JsonException)
+                    {
+                        // Secret is not JSON. Treat it as raw PEM text.
+                    }
+
+                    var normalizedPem = pemValue?.Replace("\\n", "\n").Trim();
+                    if (string.IsNullOrWhiteSpace(normalizedPem))
+                    {
+                        throw new ConfigurationException("MONGODB_TLS_PEM is set but does not contain a valid PEM value.");
+                    }
+
+                    var customRootCa = X509Certificate2.CreateFromPem(normalizedPem);
+
+                    settings.SslSettings = new SslSettings
+                    {
+                        ServerCertificateValidationCallback = (_, certificate, _, _) =>
+                        {
+                            if (certificate is null)
+                            {
+                                return false;
+                            }
+
+                            using var chain = new X509Chain();
+                            chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+                            chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+                            chain.ChainPolicy.CustomTrustStore.Add(customRootCa);
+
+                            using var serverCertificate = new X509Certificate2(certificate);
+                            return chain.Build(serverCertificate);
+                        }
+                    };
+
+                    logger.LogInformation("MongoDB TLS custom root certificate configured from MONGODB_TLS_PEM.");
+                }
+
                 var client = new MongoClient(settings);
 
                 logger.LogInformation("MongoDB client configured successfully.");
@@ -133,17 +219,24 @@ namespace Scv.Api.Infrastructure
             services.AddScoped<QuickLinkSeeder>();
             services.AddScoped<EmailTemplateSeeder>();
             services.AddScoped<ConstantSeeder>();
+            services.AddScoped<RoleAliasSeeder>();
+            services.AddScoped<AppDocumentSeeder>();
 
+            services.AddHttpContextAccessor();
+            services.AddScoped<ICurrentUser, CurrentUser>();
+            services.AddScoped<AuditInterceptor>();
             services.AddDbContext<JasperDbContext>((serviceProvider, options) =>
             {
                 var mongoClient = serviceProvider.GetRequiredService<IMongoClient>();
-                options.UseMongoDB(mongoClient, dbName);
+                options.UseMongoDB(mongoClient, dbName)
+                    .AddInterceptors(serviceProvider.GetRequiredService<AuditInterceptor>());
             });
 
             services.AddTransient<SeederFactory<JasperDbContext>>();
 
             services.AddScoped(typeof(IRepositoryBase<>), typeof(RepositoryBase<>));
             services.AddScoped<IPermissionRepository, PermissionRepository>();
+            services.AddScoped<IUserArtifactRepository, UserArtifactRepository>();
 
             return services;
         }
@@ -186,7 +279,7 @@ namespace Scv.Api.Infrastructure
             services.AddPostgresNotifications(options =>
             {
                 options.ConnectionString = connectionString;
-                options.ListenChannels = new List<string> { channel };
+                options.ListenChannels = [channel];
                 options.DefaultNotifyChannel = channel;
                 options.ApplicationName = "Jasper.SignalR";
             });
@@ -201,6 +294,7 @@ namespace Scv.Api.Infrastructure
                 outboxMinAgeSeconds));
             services.AddSingleton<UserConnectionTracker>();
             services.AddScoped<OrderReceivedAckNotification>();
+            services.AddScoped<OrderSubmittedAckNotification>();
             services.AddScoped<INotificationService, NotificationService>();
             services.AddHostedService<PostgresSignalRNotificationBridge>();
 
@@ -246,20 +340,14 @@ namespace Scv.Api.Infrastructure
         public static IServiceCollection AddHttpClientsAndScvServices(this IServiceCollection services, IConfiguration configuration)
         {
             services.AddTransient<TimingHandler>();
-            services.AddSingleton<IKeycloakTokenService, KeycloakTokenService>();
+            services.AddSingleton<Authentication.IKeycloakTokenService, KeycloakTokenService>();
             services.AddTransient<CsoBearerTokenHandler>();
-            services.AddHttpClient(KeycloakTokenService.HttpClientName);
-            services.AddOptions<KeycloakClientOptions>()
+            services.AddHttpClient(KeycloakTokenService.HttpClientName)
+                .AddHttpMessageHandler<TimingHandler>();
+            services.AddOptions<CsoKeycloakClientOptions>()
                 .Bind(configuration.GetSection("CsoClientKeycloak"))
                 .ValidateDataAnnotations();
 
-            services
-                .AddHttpClient<ICsoClient, CsoClient>((sp, client) =>
-                {
-                    var options = sp.GetRequiredService<IOptions<CsoOptions>>().Value;
-                    client.BaseAddress = new Uri(options.BaseUrl.EnsureEndingForwardSlash());
-                })
-                .AddHttpMessageHandler<CsoBearerTokenHandler>();
             services
                 .AddHttpClient<CSOJudicialServices.IJudicialServicesClient, CSOJudicialServices.JudicialServicesClient>((sp, client) =>
                 {
@@ -316,6 +404,19 @@ namespace Scv.Api.Infrastructure
                 .AddHttpClient<PCSSGlobalNonSittingDaysServices.GlobalNonSittingDaysServicesClient>(client => { ConfigureHttpClient(client, configuration, "PCSS"); })
                 .AddHttpMessageHandler<TimingHandler>();
 
+            // Transitory Documents
+            services
+                .AddHttpClient<TdDocumentsServices.TransitoryDocumentsClient>(client => { ConfigureHttpClient(client, configuration, "TD"); })
+                .AddHttpMessageHandler<TimingHandler>();
+
+            // Register the wrapper for TransitoryDocumentsClient
+            services.AddScoped<ITransitoryDocumentsClientService, TransitoryDocumentsClientService>();
+
+            // Keycloak - configure TD token request options
+            services.AddOptions<TdKeycloakClientOptions>()
+                .Bind(configuration.GetSection("TDKeycloak"))
+                .ValidateDataAnnotations();
+
             // DARS - Add the cookie handler to forward LogSheetSessionService.Token cookie
             services.AddTransient<DarsCookieHandler>();
             services
@@ -334,9 +435,11 @@ namespace Scv.Api.Infrastructure
                     // Configure the TimebankServicesClient after creation
                     // This is a workaround since we can't use the UpdateJsonSerializerSettings partial method
                 });
+            services.AddTransient<PcssUserListResponseHandler>();
             services
                 .AddHttpClient<PCSSAuthorizationServices.IAuthorizationServicesClient, PCSSAuthorizationServices.AuthorizationServicesClient>(client => { ConfigureHttpClient(client, configuration, "PCSS"); })
-                .AddHttpMessageHandler<TimingHandler>();
+                .AddHttpMessageHandler<TimingHandler>()
+                .AddHttpMessageHandler<PcssUserListResponseHandler>();
             services
                 .AddHttpClient<PCSSActivityServices.ActivityServicesClient>(client => { ConfigureHttpClient(client, configuration, "PCSS"); })
                 .AddHttpMessageHandler<TimingHandler>();
@@ -351,6 +454,7 @@ namespace Scv.Api.Infrastructure
             services.AddScoped<CourtListService>();
             services.AddScoped<VcCivilFileAccessHandler>();
             services.AddScoped<DarsService>();
+            services.AddScoped<ITransitoryDocumentsService, TransitoryDocumentsService>();
             services.AddSingleton<JCUserService>();
             services.AddSingleton<AesGcmEncryption>();
             services.AddSingleton<JudicialCalendarService>();
@@ -363,6 +467,8 @@ namespace Scv.Api.Infrastructure
             services.AddScoped<IPcssSyncService, PcssSyncService>();
             services.AddScoped<IPcssConfigService, PcssConfigService>();
             services.AddScoped<IAntiVirusService, ClamAvAntiVirusService>();
+            services.AddScoped<IFileUploadProcessor, FileUploadProcessor>();
+            services.AddScoped<IExcelParser, ExcelParser>();
 
             var connectionString = configuration.GetValue<string>("MONGODB_CONNECTION_STRING");
             if (!string.IsNullOrEmpty(connectionString))
@@ -372,11 +478,16 @@ namespace Scv.Api.Infrastructure
                 services.AddScoped<ICrudService<GroupDto>, GroupService>();
                 services.AddScoped<ICaseService, CaseService>();
                 services.AddScoped<IUserService, UserService>();
+                services.AddScoped<IAppDocumentService, AppDocumentService>();
                 services.AddScoped<IConfigurationService, ConfigurationService>();
                 services.AddScoped<IDarsService, DarsService>();
                 services.AddScoped<IBinderFactory, BinderFactory>();
                 services.AddScoped<IBinderService, BinderService>();
                 services.AddScoped<IGroupService, GroupService>();
+                services.AddScoped<IRoleService, RoleService>();
+                services.AddScoped<ICourtLocationService, CourtLocationService>();
+                services.AddScoped<ICourtFileService, CourtFileService>();
+                services.AddScoped<IUserArtifactService, UserArtifactService>();
                 services.AddTransient<IQuickLinkService, QuickLinkService>();
                 services.AddTransient<IOrderService, OrderService>();
                 services.AddTransient<IRecurringJob, SyncDocumentCategoriesJob>();
@@ -389,6 +500,7 @@ namespace Scv.Api.Infrastructure
                 services.AddTransient<IRecurringJob, OrderReminderJob>();
                 services.AddTransient<IRecurringJob, PopulateJudicialBinderDocumentFieldsJob>();
                 services.AddTransient<IRecurringJob, CleanupSignalRMessagesJob>();
+                services.AddTransient<IRecurringJob, SyncCourtLocationsJob>();
 
                 services.AddHostedService<HangfireJobRegistrationService>();
             }
@@ -440,7 +552,10 @@ namespace Scv.Api.Infrastructure
             services.AddSingleton<IClamClient>(sp =>
             {
                 var clamAvHost = configuration.GetNonEmptyValue("CLAM_AV:HOST");
-                int.TryParse(configuration.GetNonEmptyValue("CLAM_AV:PORT"), out int clamAvPort);
+                if (!int.TryParse(configuration.GetNonEmptyValue("CLAM_AV:PORT"), out int clamAvPort))
+                {
+                    throw new ConfigurationException("CLAM_AV:PORT must be a valid integer.");
+                }
                 return new ClamClient(clamAvHost, clamAvPort);
             });
 
@@ -450,7 +565,7 @@ namespace Scv.Api.Infrastructure
             return services;
         }
 
-        private static void ConfigureHttpClient(HttpClient client, IConfiguration configuration, string prefix, int timeoutInSecs = 100)
+        public static void ConfigureHttpClient(HttpClient client, IConfiguration configuration, string prefix, int timeoutInSecs = 100)
         {
             var apigwUrl = configuration.GetValue<string>("AWS_API_GATEWAY_URL");
             var apigwKey = configuration.GetValue<string>("AWS_API_GATEWAY_API_KEY");
@@ -461,9 +576,12 @@ namespace Scv.Api.Infrastructure
             // Defaults to BC Gov API if any config setting is missing
             if (string.IsNullOrWhiteSpace(apigwUrl) || string.IsNullOrWhiteSpace(apigwKey) || string.IsNullOrWhiteSpace(authorizerKey))
             {
-                client.DefaultRequestHeaders.Authorization = new BasicAuthenticationHeaderValue(
+                if (prefix != "TD")
+                {
+                    client.DefaultRequestHeaders.Authorization = new BasicAuthenticationHeaderValue(
                     configuration.GetNonEmptyValue($"{prefix}:Username"),
                     configuration.GetNonEmptyValue($"{prefix}:Password"));
+                }
                 client.BaseAddress = new Uri(configuration.GetNonEmptyValue($"{prefix}:Url").EnsureEndingForwardSlash());
             }
             // Requests are routed to JASPER's API Gateway. Lambda functions are triggered by these requests and are responsible for communicating with the BC Gov API.

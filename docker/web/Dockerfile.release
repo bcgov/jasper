@@ -10,7 +10,9 @@ ARG NPM_INSTALL_ARGS=""
 # 1. Build web-runtime
 ###################################################################################
 # Use the offical nginx (based on debian)
-FROM nginx:stable AS runtime
+# CVE-2026-132779 remains in 1.30.7; our template does not enable ssl_early_data.
+# Upgrade to 1.30.8-trixie once its platform images are published.
+FROM nginx:1.30.7-trixie AS runtime
 ARG NGINX_RUNTIME_SRC
 ARG VUE_ON_NGINX_SRC
 
@@ -66,7 +68,6 @@ FROM registry.access.redhat.com/ubi9/nodejs-${NODE_VERSION} AS artifacts
 ARG NODE_VERSION
 ARG WEB_SRC
 ARG NPM_INSTALL_ARGS
-ARG VITE_ENV
 
 USER root
 WORKDIR /opt/app-root/src
@@ -79,9 +80,6 @@ RUN npm ci ${NPM_INSTALL_ARGS} --ignore-scripts
 
 # Copy the rest of the code
 COPY ${WEB_SRC} .
-
-# Set VITE_ENV as an environment variable for the build
-ENV VITE_ENV=${VITE_ENV}
 
 RUN npm run build 
 

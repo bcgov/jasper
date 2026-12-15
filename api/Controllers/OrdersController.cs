@@ -4,25 +4,32 @@ using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Scv.Api.Helpers.Extensions;
-using Scv.Api.Infrastructure;
 using Scv.Api.Infrastructure.Authorization;
-using Scv.Api.Models.Order;
+using Scv.Api.Infrastructure.Validation;
+using Scv.Api.Models;
+using Scv.Api.Processors;
 using Scv.Api.Services;
+using Scv.Core.Helpers.Extensions;
+using Scv.Core.Infrastructure;
+using Scv.Db.Models;
+using Scv.Models.Order;
 
 namespace Scv.Api.Controllers;
-
 
 [Route("api/[controller]")]
 [ApiController]
 public class OrdersController(
     IValidator<OrderRequestDto> orderRequestValidator,
-    IOrderService orderService,
-    IAntiVirusService antiVirusService) : ControllerBase
+    IValidator<OrderReviewDto> orderReviewValidator,
+    IValidator<SupportingDocumentUploadRequest> supportingDocumentUploadRequestValidator,
+    IFileUploadProcessor fileUploadProcessor,
+    IOrderService orderService) : ControllerBase
 {
     private readonly IValidator<OrderRequestDto> _orderRequestValidator = orderRequestValidator;
+    private readonly IValidator<OrderReviewDto> _orderReviewValidator = orderReviewValidator;
+    private readonly IValidator<SupportingDocumentUploadRequest> _supportingDocumentUploadRequestValidator = supportingDocumentUploadRequestValidator;
+    private readonly IFileUploadProcessor _fileUploadProcessor = fileUploadProcessor;
     private readonly IOrderService _orderService = orderService;
-    private readonly IAntiVirusService _antiVirusService = antiVirusService;
 
     /// <summary>
     /// Retrieves all orders assigned to the judge.
@@ -35,6 +42,117 @@ public class OrdersController(
     {
         var judgeOrders = await _orderService.GetJudgeOrdersAsync(this.User.JudgeId(judgeId));
         return Ok(judgeOrders);
+    }
+
+    /// <summary>
+    /// Retrieves a specific order by its ID for the judge.
+    /// </summary>
+    /// <param name="id">The ID of the order.</param>
+    /// <param name="judgeId">The override judge id.</param>
+    /// <returns>The order details.</returns>
+    [HttpGet]
+    [Authorize(AuthenticationSchemes = "SiteMinder, OpenIdConnect", Policy = nameof(ProviderAuthorizationHandler))]
+    [Route("{id}")]
+    public async Task<IActionResult> GetOrder([FromRoute, ObjectId] string id, int? judgeId = null)
+    {
+        var judgeOrder = await _orderService.GetOrderByIdAsync(id, this.User.JudgeId(judgeId));
+        if (judgeOrder == null)
+        {
+            return NotFound("Order not found.");
+        }
+        return Ok(judgeOrder);
+    }
+
+    /// <summary>
+    /// Resubmits the specified package that failed to submit previously.
+    /// </summary>
+    /// <param name="packageId">The package id.</param>
+    /// <param name="judgeId">The override judge id.</param>
+    [HttpPost]
+    [Authorize(AuthenticationSchemes = "SiteMinder, OpenIdConnect", Policy = nameof(ProviderAuthorizationHandler))]
+    [Route("package/{packageId:int}/retry-submit")]
+    [ProducesResponseType(StatusCodes.Status202Accepted)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [RequiresPermission(permissions: Permission.LOCK_UNLOCK_USERS)]
+    public async Task<IActionResult> RetrySubmitOrder([FromRoute] int packageId, int? judgeId = null)
+    {
+        if (judgeId.HasValue && judgeId.Value != this.User.JudgeId() && !this.User.CanViewOthersSchedule())
+        {
+            return Forbid("You are not authorized to access this resource.");
+        }
+
+        var result = await _orderService.RetrySubmitOrderAsync(packageId, this.User.JudgeId(judgeId));
+        if (!result.Succeeded)
+        {
+            return result.Errors.Any(e => e.Contains("not found"))
+                ? NotFound(new { error = result.Errors })
+                : BadRequest(new { error = result.Errors });
+        }
+
+        return Accepted();
+    }
+
+    /// <summary>
+    /// Downloads the supporting document data (docx) of the judge's order by package id.
+    /// </summary>
+    /// <param name="packageId">The package id of the order's referral.</param>
+    /// <param name="judgeId">The override judge id.</param>
+    [HttpGet]
+    [Authorize(AuthenticationSchemes = "SiteMinder, OpenIdConnect", Policy = nameof(ProviderAuthorizationHandler))]
+    [Route("package/{packageId:int}/supporting-document")]
+    [RequiresPermission(permissions: Permission.LOCK_UNLOCK_USERS)]
+    public async Task<IActionResult> GetSupportingDocumentData([FromRoute] int packageId, int? judgeId = null)
+    {
+        if (judgeId.HasValue && judgeId.Value != this.User.JudgeId() && !this.User.CanViewOthersSchedule())
+        {
+            return Forbid("You are not authorized to access this resource.");
+        }
+
+        var bytes = await _orderService.GetSupportingDocumentByPackageIdAsync(packageId, this.User.JudgeId(judgeId));
+        if (bytes == null)
+        {
+            return NotFound("Supporting document not found.");
+        }
+
+        return File(bytes, SupportingDocumentUploadRequest.DocxContentType, $"supporting-document-{packageId}.docx");
+    }
+
+    /// <summary>
+    /// Overwrites the supporting document data (docx) of the judge's order by package id.
+    /// </summary>
+    /// <param name="packageId">The package id of the order's referral.</param>
+    /// <param name="request">The upload request containing the replacement .docx file.</param>
+    /// <param name="judgeId">The override judge id.</param>
+    [HttpPut]
+    [Authorize(AuthenticationSchemes = "SiteMinder, OpenIdConnect", Policy = nameof(ProviderAuthorizationHandler))]
+    [Route("package/{packageId:int}/supporting-document")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [RequiresPermission(permissions: Permission.LOCK_UNLOCK_USERS)]
+    public async Task<IActionResult> ReplaceSupportingDocumentData([FromRoute] int packageId, [FromForm] SupportingDocumentUploadRequest request, int? judgeId = null)
+    {
+        if (judgeId.HasValue && judgeId.Value != this.User.JudgeId() && !this.User.CanViewOthersSchedule())
+        {
+            return Forbid("You are not authorized to access this resource.");
+        }
+
+        var upload = await _fileUploadProcessor.ValidateAndScanAsync(request, _supportingDocumentUploadRequestValidator);
+        if (!upload.Succeeded)
+        {
+            return BadRequest(upload.Errors[0]);
+        }
+
+        var result = await _orderService.ReplaceSupportingDocumentByPackageIdAsync(packageId, this.User.JudgeId(judgeId), upload.Payload.Content);
+        if (!result.Succeeded)
+        {
+            return result.Errors.Any(e => e.Contains("not found"))
+                ? NotFound(new { error = result.Errors })
+                : BadRequest(new { error = result.Errors });
+        }
+
+        return NoContent();
     }
 
     /// <summary>
@@ -82,21 +200,32 @@ public class OrdersController(
     [Route("{id}/review")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    [ProducesResponseType(StatusCodes.Status422UnprocessableEntity)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
-    public async Task<IActionResult> ReviewOrder(string id, [FromBody] OrderReviewDto orderReview)
+    public async Task<IActionResult> ReviewOrder(
+        [FromRoute, ObjectId] string id,
+        [FromBody] OrderReviewDto orderReview)
     {
+        var basicValidation = await _orderReviewValidator.ValidateAsync(orderReview);
+        if (!basicValidation.IsValid)
+        {
+            return BadRequest(basicValidation.Errors.Select(e => e.ErrorMessage));
+        }
+
         var result = await _orderService.ReviewOrder(id, orderReview);
 
         if (!result.Succeeded)
         {
-            return result.Errors.Any(e => e.Contains("not found"))
-                ? NotFound(new { error = result.Errors })
+            if (result.Errors.Any(e => e.Contains("not found")))
+            {
+                return NotFound(new { error = result.Errors });
+            }
+
+            return result.Errors.Contains(OrderService.OrderAlreadyProcessedMessage)
+                ? BadRequest(new { error = result.Errors })
                 : StatusCode(StatusCodes.Status500InternalServerError, new { error = result.Errors });
         }
 
         return NoContent();
     }
 }
-
-

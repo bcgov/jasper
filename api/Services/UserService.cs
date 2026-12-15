@@ -1,32 +1,20 @@
-﻿using LazyCache;
-using MapsterMapper;
-using Microsoft.Extensions.Logging;
-using Scv.Api.Helpers.Extensions;
-using Scv.Api.Infrastructure;
-using Scv.Api.Models.AccessControlManagement;
-using Scv.Api.Models.Location;
-using Scv.Db.Models;
-using Scv.Db.Repositories;
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Security.Claims;
 using System.Threading.Tasks;
+using LazyCache;
+using MapsterMapper;
+using Microsoft.Extensions.Logging;
+using Scv.Core.Helpers.Extensions;
+using Scv.Core.Infrastructure;
+using Scv.Db.Models;
+using Scv.Db.Repositories;
+using Scv.Models.AccessControlManagement;
+using Scv.Models.Location;
 
 namespace Scv.Api.Services;
-
-public interface IUserService : ICrudService<UserDto>
-{
-    Task<UserDto> GetWithPermissionsAsync(string email);
-    Task<UserDto> GetByGuidWithPermissionsAsync(string guid);
-    Task<UserDto> GetByIdWithPermissionsAsync(string userId);
-    Task<UserDto> GetByJudgeIdAsync(int judgeId);
-    Task<OperationResult<UserDto>> MarkReleaseNotesViewedAsync(string userId, string version, DateTime viewedAtUtc);
-    Task<List<Location>> GetCourtCalendarLocations(ClaimsPrincipal user);
-    Task<List<Location>> GetJudicialListingLocations(ClaimsPrincipal user);
-    Task<List<Location>> GetRotaAdminLocations(ClaimsPrincipal user);
-}
 
 public class UserService(
     IAppCache cache,
@@ -84,7 +72,7 @@ public class UserService(
         var result = await this.Repo.FindAsync(u => u.Email == email);
         if (result == null || !result.Any())
         {
-            this.Logger.LogInformation("User with email: {Email} is not found", email.Replace(Environment.NewLine, ""));
+            this.Logger.LogInformation("User with the provided email is not found");
             return null;
         }
 
@@ -96,7 +84,7 @@ public class UserService(
         var result = await this.Repo.FindAsync(u => u.NativeGuid == guid);
         if (result == null || !result.Any())
         {
-            this.Logger.LogInformation("User with guid: {Guid} is not found", guid.Replace(Environment.NewLine, ""));
+            this.Logger.LogInformation("User with guid: {Guid} is not found", guid.SanitizeForLog());
             return null;
         }
 
@@ -108,46 +96,12 @@ public class UserService(
         var user = await GetByIdAsync(userId);
         if (user == null)
         {
-            this.Logger.LogInformation("User with id: {UserId} is not found", userId);
+            this.Logger.LogInformation("User with id: {UserId} is not found", userId.SanitizeForLog());
             return null;
         }
 
         return await PopulateUserPermissionsAndRolesAsync(user);
     }
-
-    private async Task<UserDto> PopulateUserPermissionsAndRolesAsync(UserDto user)
-    {
-        // Find user's groups
-        if (user.GroupIds.Count == 0)
-        {
-            this.Logger.LogInformation("User does not have any Groups");
-            return user;
-        }
-
-        // Get all role ids from groups
-        var roleIds = (await _groupRepo.FindAsync(g => user.GroupIds.Contains(g.Id))).SelectMany(g => g.RoleIds);
-        if (!roleIds.Any())
-        {
-            this.Logger.LogInformation("User's group(s) does not have any Roles.");
-            return user;
-        }
-
-        // Get all permission codes
-        var permissionIds = (await _roleRepo.FindAsync(r => roleIds.Contains(r.Id))).SelectMany(r => r.PermissionIds);
-        if (!permissionIds.Any())
-        {
-            this.Logger.LogInformation("Role does not have any Permissions.");
-            return user;
-        }
-
-        var permissions = (await _permissionRepo.FindAsync(p => permissionIds.Contains(p.Id))).Select(p => p.Code).ToList();
-        var roles = (await _roleRepo.FindAsync(r => roleIds.Contains(r.Id))).Select(r => r.Name).ToList();
-        user.Permissions = permissions;
-        user.Roles = roles;
-
-        return user;
-    }
-
     public async Task<UserDto> GetByJudgeIdAsync(int judgeId)
     {
         var result = await this.Repo.FindAsync(u => u.JudgeId == judgeId);
@@ -160,12 +114,60 @@ public class UserService(
         return Mapper.Map<UserDto>(result.Single());
     }
 
+    private async Task<UserDto> PopulateUserPermissionsAndRolesAsync(UserDto user)
+    {
+        // Find user's groups
+        if (user.GroupIds.Count == 0)
+        {
+            this.Logger.LogInformation("User does not have any Groups");
+            return user;
+        }
+
+        var groups = (await _groupRepo.FindAsync(g => user.GroupIds.Contains(g.Id)));
+        user.Groups = [.. groups.Select(g => g.Name)];
+
+        // Get user's role ids from groups if user does not have any direct roles assigned. Works for now until current Groups are
+        // narrowed down to be functional. Long term solution should be combining roles from both user and groups.
+        if (user.RoleIds.Count == 0)
+        {
+            var groupRoleIds = groups.SelectMany(g => g.RoleIds).ToList();
+            if (groupRoleIds.Count != 0)
+            {
+                user.RoleIds = groupRoleIds;
+            }
+        }
+
+        // Find user's roles
+        if (user.RoleIds.Count == 0)
+        {
+            this.Logger.LogInformation("User does not have any Roles");
+            return user;
+        }
+
+        // Get all role names
+        var roles = (await _roleRepo.FindAsync(r => user.RoleIds.Contains(r.Id))).Select(r => r.Name).ToList();
+        user.Roles = roles;
+
+        // Get all permission codes
+        var permissionIds = (await _roleRepo.FindAsync(r => user.RoleIds.Contains(r.Id))).SelectMany(r => r.PermissionIds);
+        if (!permissionIds.Any())
+        {
+            this.Logger.LogInformation("Role does not have any Permissions.");
+            return user;
+        }
+
+        var permissions = (await _permissionRepo.FindAsync(p => permissionIds.Contains(p.Id))).Select(p => p.Code).ToList();
+        user.Permissions = permissions;
+
+        return user;
+    }
+
     public async Task<OperationResult<UserDto>> MarkReleaseNotesViewedAsync(string userId, string version, DateTime viewedAtUtc)
     {
         Logger.LogInformation(
             "Marking release notes as viewed. UserId: {UserId}, Version: {Version}, ViewedAtUtc: {ViewedAtUtc}",
-            userId,
-            version,
+            userId.SanitizeForLog(),
+            version.SanitizeForLog(),
             viewedAtUtc);
 
         if (string.IsNullOrWhiteSpace(userId))
@@ -199,11 +201,10 @@ public class UserService(
         }
         catch (Exception ex)
         {
-            Logger.LogError(ex, "Error updating release notes for user {UserId}: {Message}", userId, ex.Message);
+            Logger.LogError(ex, "Error updating release notes for user {UserId}: {Message}", userId.SanitizeForLog(), ex.Message);
             return OperationResult<UserDto>.Failure("Error updating release notes.");
         }
     }
-
     public async Task<List<Location>> GetCourtCalendarLocations(ClaimsPrincipal user)
     {
         if (!TryGetHomeLocationIdValue(user, out var homeLocationIdValue))
@@ -291,17 +292,14 @@ public class UserService(
             return homeLocations;
         }
 
-        return locations
+        return [.. locations
             .Where(loc => !string.IsNullOrWhiteSpace(loc.RegionCd) &&
-                string.Equals(loc.RegionCd, regionCd, StringComparison.OrdinalIgnoreCase))
-            .ToList();
+                string.Equals(loc.RegionCd, regionCd, StringComparison.OrdinalIgnoreCase))];
     }
 
     private static List<Location> GetUserHomeLocations(string homeLocationIdValue, List<Location> locations)
     {
-        return locations
-            .Where(loc => loc.LocationId == homeLocationIdValue)
-            .ToList();
+        return [.. locations.Where(loc => loc.LocationId == homeLocationIdValue)];
     }
 
     private static bool TryGetHomeLocationIdValue(ClaimsPrincipal user, out string homeLocationIdValue)
@@ -317,5 +315,85 @@ public class UserService(
         homeLocationIdValue = homeLocationId.ToString();
         return true;
     }
+
+    public Task<OperationResult> UploadSignatureAsync(string userId, byte[] signature, string contentType) =>
+        UploadUserImageAsync(userId, signature, contentType, (user, image, type) =>
+        {
+            user.Signature = image;
+            user.SignatureContentType = type;
+        }, "signature");
+
+    public Task<OperationResult> UploadInitialsAsync(string userId, byte[] initials, string contentType) =>
+        UploadUserImageAsync(userId, initials, contentType, (user, image, type) =>
+        {
+            user.Initials = image;
+            user.InitialsContentType = type;
+        }, "initials");
+
+    public Task<OperationResult<UserImageDto>> GetSignatureAsync(string userId, int judgeId) =>
+        GetUserImageAsync(userId, user => (user.Signature, user.SignatureContentType), "signature", judgeId);
+
+    public Task<OperationResult<UserImageDto>> GetInitialsAsync(string userId, int judgeId) =>
+        GetUserImageAsync(userId, user => (user.Initials, user.InitialsContentType), "initials", judgeId);
+
+    #region Private Methods
+
+    private async Task<OperationResult> UploadUserImageAsync(
+        string userId,
+        byte[] image,
+        string contentType,
+        Action<User, byte[], string> assignImage,
+        string imageType)
+    {
+        var user = await this.Repo.GetByIdAsync(userId);
+        if (user == null)
+        {
+            this.Logger.LogWarning("User with id: {UserId} is not found", userId.SanitizeForLog());
+            return OperationResult.Failure("User not found.");
+        }
+
+        try
+        {
+            assignImage(user, image, contentType);
+
+            await this.Repo.UpdateAsync(user);
+            InvalidateCache(CacheName);
+
+            return OperationResult.Success();
+        }
+        catch (Exception ex)
+        {
+            this.Logger.LogError(ex, "Error uploading {ImageType}: {Message}", imageType, ex.Message);
+            return OperationResult.Failure($"Error uploading {imageType}.");
+        }
+    }
+
+    private async Task<OperationResult<UserImageDto>> GetUserImageAsync(
+        string userId,
+        Func<User, (byte[] Content, string ContentType)> getImage,
+        string imageType,
+        int judgeId)
+    {
+        var user = (await this.Repo.FindAsync(u => u.Id == userId && u.JudgeId == judgeId))?.FirstOrDefault();
+        if (user == null)
+        {
+            this.Logger.LogWarning("User with id: {UserId} is not found", userId.SanitizeForLog());
+            return OperationResult<UserImageDto>.Failure("User not found.");
+        }
+
+        var (content, contentType) = getImage(user);
+        if (content == null || content.Length == 0)
+        {
+            return OperationResult<UserImageDto>.Failure($"User does not have {imageType}.");
+        }
+
+        return OperationResult<UserImageDto>.Success(new UserImageDto
+        {
+            Content = content,
+            ContentType = string.IsNullOrWhiteSpace(contentType) ? "application/octet-stream" : contentType,
+        });
+    }
+
+    #endregion
 
 }

@@ -9,11 +9,12 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Moq;
 using Scv.Api.Controllers;
-using Scv.Api.Helpers;
-using Scv.Api.Infrastructure;
-using Scv.Api.Models.Order;
+using Scv.Api.Models;
+using Scv.Api.Processors;
 using Scv.Api.Services;
-using Scv.Db.Models;
+using Scv.Core.Helpers;
+using Scv.Core.Infrastructure;
+using Scv.Models.Order;
 using Xunit;
 using ValidationResult = FluentValidation.Results.ValidationResult;
 
@@ -22,8 +23,8 @@ namespace tests.api.Controllers;
 public class OrdersControllerTests
 {
     private readonly Mock<IValidator<OrderRequestDto>> _mockOrderRequestValidator;
+    private readonly Mock<IValidator<OrderReviewDto>> _mockOrderReviewValidator;
     private readonly Mock<IOrderService> _mockOrderService;
-    private readonly Mock<IAntiVirusService> _mockAntiVirusService;
     private readonly OrdersController _controller;
     private readonly Faker _faker;
     private readonly int _judgeId;
@@ -31,15 +32,20 @@ public class OrdersControllerTests
     public OrdersControllerTests()
     {
         _mockOrderRequestValidator = new Mock<IValidator<OrderRequestDto>>();
+        _mockOrderReviewValidator = new Mock<IValidator<OrderReviewDto>>();
+        _mockOrderReviewValidator
+            .Setup(v => v.ValidateAsync(It.IsAny<OrderReviewDto>(), default))
+            .ReturnsAsync(new ValidationResult());
         _mockOrderService = new Mock<IOrderService>();
-        _mockAntiVirusService = new Mock<IAntiVirusService>();
         _faker = new Faker();
         _judgeId = _faker.Random.Int(1, 1000);
 
         _controller = new OrdersController(
             _mockOrderRequestValidator.Object,
-            _mockOrderService.Object,
-            _mockAntiVirusService.Object);
+            _mockOrderReviewValidator.Object,
+            Mock.Of<IValidator<SupportingDocumentUploadRequest>>(),
+            Mock.Of<IFileUploadProcessor>(),
+            _mockOrderService.Object);
 
         var claims = new List<Claim>
         {
@@ -116,7 +122,7 @@ public class OrdersControllerTests
         var result = await _controller.UpsertOrder(orderDto);
 
         var unprocessableResult = Assert.IsType<UnprocessableEntityObjectResult>(result);
-        var errors = Assert.IsAssignableFrom<IEnumerable<string>>(unprocessableResult.Value);
+        var errors = Assert.IsType<IEnumerable<string>>(unprocessableResult.Value, exactMatch: false);
         Assert.Contains("CourtFile is required.", errors);
         _mockOrderRequestValidator.Verify(v => v.ValidateAsync(orderDto, default), Times.Once);
         _mockOrderService.Verify(s => s.ValidateAsync(It.IsAny<OrderDto>(), It.IsAny<bool>()), Times.Never);
@@ -245,7 +251,7 @@ public class OrdersControllerTests
         var result = await _controller.UpsertOrder(orderDto);
 
         var unprocessableResult = Assert.IsType<UnprocessableEntityObjectResult>(result);
-        var errors = Assert.IsAssignableFrom<IEnumerable<string>>(unprocessableResult.Value);
+        var errors = Assert.IsType<IEnumerable<string>>(unprocessableResult.Value, false);
         Assert.Equal(3, errors.Count());
         Assert.Contains("CourtFile is required.", errors);
         Assert.Contains("Referral is required.", errors);
@@ -271,7 +277,7 @@ public class OrdersControllerTests
         var result = await _controller.UpsertOrder(orderDto);
 
         var unprocessableResult = Assert.IsType<UnprocessableEntityObjectResult>(result);
-        var errors = Assert.IsAssignableFrom<IEnumerable<string>>(unprocessableResult.Value);
+        var errors = Assert.IsType<IEnumerable<string>>(unprocessableResult.Value, false);
         Assert.Contains("CourtDivisionCd is unsupported.", errors);
     }
 
@@ -294,13 +300,62 @@ public class OrdersControllerTests
         var result = await _controller.UpsertOrder(orderDto);
 
         var unprocessableResult = Assert.IsType<UnprocessableEntityObjectResult>(result);
-        var errors = Assert.IsAssignableFrom<IEnumerable<string>>(unprocessableResult.Value);
+        var errors = Assert.IsType<IEnumerable<string>>(unprocessableResult.Value, false);
         Assert.Contains("CourtClassCd is unsupported.", errors);
     }
 
     #endregion
 
     #region ReviewOrder Tests
+
+    [Fact]
+    public async Task ReviewOrder_ReturnsBadRequest_WhenPayloadIsNull()
+    {
+        var orderId = MongoDB.Bson.ObjectId.GenerateNewId().ToString();
+        var validationFailures = new List<ValidationFailure>
+        {
+            new(string.Empty, "Order review payload is required.")
+        };
+
+        _mockOrderReviewValidator
+            .Setup(v => v.ValidateAsync(null, default))
+            .ReturnsAsync(new ValidationResult(validationFailures));
+
+        var result = await _controller.ReviewOrder(orderId, null);
+
+        var badRequestResult = Assert.IsType<BadRequestObjectResult>(result);
+        Assert.NotNull(badRequestResult.Value);
+        _mockOrderService.Verify(
+            s => s.ReviewOrder(It.IsAny<string>(), It.IsAny<OrderReviewDto>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ReviewOrder_ReturnsBadRequest_WhenValidationFails()
+    {
+        var orderId = MongoDB.Bson.ObjectId.GenerateNewId().ToString();
+        var orderReview = new OrderReviewDto
+        {
+            Status = OrderStatus.Approved,
+            DocumentData = "invalid-document-data"
+        };
+        var validationFailures = new List<ValidationFailure>
+        {
+            new("DocumentData", "Signed document must be a valid PDF, Word Document (.doc or .docx).")
+        };
+
+        _mockOrderReviewValidator
+            .Setup(v => v.ValidateAsync(orderReview, default))
+            .ReturnsAsync(new ValidationResult(validationFailures));
+
+        var result = await _controller.ReviewOrder(orderId, orderReview);
+
+        var badRequestResult = Assert.IsType<BadRequestObjectResult>(result);
+        var errors = Assert.IsType<IEnumerable<string>>(badRequestResult.Value, exactMatch: false);
+        Assert.Contains("Signed document must be a valid PDF, Word Document (.doc or .docx).", errors);
+        _mockOrderReviewValidator.Verify(v => v.ValidateAsync(orderReview, default), Times.Once);
+        _mockOrderService.Verify(
+            s => s.ReviewOrder(It.IsAny<string>(), It.IsAny<OrderReviewDto>()), Times.Never);
+    }
 
     [Fact]
     public async Task ReviewOrder_ReturnsNoContent_WhenReviewIsSuccessful()
@@ -341,6 +396,25 @@ public class OrdersControllerTests
         var notFoundResult = Assert.IsType<NotFoundObjectResult>(result);
         Assert.NotNull(notFoundResult.Value);
         _mockOrderService.Verify(s => s.ReviewOrder(orderId, orderReview), Times.Once);
+    }
+
+    [Fact]
+    public async Task ReviewOrder_ReturnsBadRequest_WhenOrderAlreadyProcessed()
+    {
+        var orderId = MongoDB.Bson.ObjectId.GenerateNewId().ToString();
+        var orderReview = new OrderReviewDto
+        {
+            Status = OrderStatus.Approved,
+            Comments = "Test"
+        };
+
+        _mockOrderService
+            .Setup(s => s.ReviewOrder(orderId, orderReview))
+            .ReturnsAsync(OperationResult.Failure(OrderService.OrderAlreadyProcessedMessage));
+
+        var result = await _controller.ReviewOrder(orderId, orderReview);
+
+        Assert.IsType<BadRequestObjectResult>(result);
     }
 
     [Fact]
@@ -510,7 +584,138 @@ public class OrdersControllerTests
 
     #endregion
 
+    #region GetOrder Tests
+
+    [Fact]
+    public async Task GetOrder_ReturnsOk_WithOrder_WhenOrderExists()
+    {
+        var orderId = _faker.Random.AlphaNumeric(24);
+        var order = new OrderViewDto();
+
+        _mockOrderService
+            .Setup(s => s.GetOrderByIdAsync(orderId, _judgeId))
+            .ReturnsAsync(order);
+
+        var result = await _controller.GetOrder(orderId);
+
+        var okResult = Assert.IsType<OkObjectResult>(result);
+        Assert.Same(order, okResult.Value);
+        _mockOrderService.Verify(s => s.GetOrderByIdAsync(orderId, _judgeId), Times.Once);
+    }
+
+    [Fact]
+    public async Task GetOrder_ReturnsNotFound_WhenOrderDoesNotExist()
+    {
+        var orderId = _faker.Random.AlphaNumeric(24);
+
+        _mockOrderService
+            .Setup(s => s.GetOrderByIdAsync(orderId, _judgeId))
+            .ReturnsAsync((OrderViewDto)null);
+
+        var result = await _controller.GetOrder(orderId);
+
+        var notFoundResult = Assert.IsType<NotFoundObjectResult>(result);
+        Assert.NotNull(notFoundResult.Value);
+        _mockOrderService.Verify(s => s.GetOrderByIdAsync(orderId, _judgeId), Times.Once);
+    }
+
+    [Fact]
+    public async Task GetOrder_UsesAuthenticatedJudgeId()
+    {
+        var orderId = _faker.Random.AlphaNumeric(24);
+
+        _mockOrderService
+            .Setup(s => s.GetOrderByIdAsync(It.IsAny<string>(), It.IsAny<int>()))
+            .ReturnsAsync(new OrderViewDto());
+
+        await _controller.GetOrder(orderId);
+
+        _mockOrderService.Verify(s => s.GetOrderByIdAsync(orderId, _judgeId), Times.Once);
+    }
+
+    [Fact]
+    public async Task GetOrder_UsesOverrideJudgeId_WhenUserCanViewOthersSchedule()
+    {
+        var orderId = _faker.Random.AlphaNumeric(24);
+        var overrideJudgeId = _judgeId + 1;
+        var controller = CreateController(CreatePrincipal(_judgeId, canViewOthersSchedule: true));
+
+        _mockOrderService
+            .Setup(s => s.GetOrderByIdAsync(orderId, overrideJudgeId))
+            .ReturnsAsync(new OrderViewDto());
+
+        var result = await controller.GetOrder(orderId, overrideJudgeId);
+
+        Assert.IsType<OkObjectResult>(result);
+        _mockOrderService.Verify(s => s.GetOrderByIdAsync(orderId, overrideJudgeId), Times.Once);
+    }
+
+    [Fact]
+    public async Task GetOrder_IgnoresOverrideJudgeId_WhenUserCannotViewOthersSchedule()
+    {
+        var orderId = _faker.Random.AlphaNumeric(24);
+        var overrideJudgeId = _judgeId + 1;
+
+        _mockOrderService
+            .Setup(s => s.GetOrderByIdAsync(orderId, _judgeId))
+            .ReturnsAsync(new OrderViewDto());
+
+        var result = await _controller.GetOrder(orderId, overrideJudgeId);
+
+        Assert.IsType<OkObjectResult>(result);
+        _mockOrderService.Verify(s => s.GetOrderByIdAsync(orderId, _judgeId), Times.Once);
+        _mockOrderService.Verify(s => s.GetOrderByIdAsync(orderId, overrideJudgeId), Times.Never);
+    }
+
+    [Fact]
+    public async Task GetOrder_UsesAuthenticatedJudgeId_WhenOverrideIsNull_AndUserCanViewOthersSchedule()
+    {
+        var orderId = _faker.Random.AlphaNumeric(24);
+        var controller = CreateController(CreatePrincipal(_judgeId, canViewOthersSchedule: true));
+
+        _mockOrderService
+            .Setup(s => s.GetOrderByIdAsync(orderId, _judgeId))
+            .ReturnsAsync(new OrderViewDto());
+
+        var result = await controller.GetOrder(orderId, null);
+
+        Assert.IsType<OkObjectResult>(result);
+        _mockOrderService.Verify(s => s.GetOrderByIdAsync(orderId, _judgeId), Times.Once);
+    }
+
+    #endregion
+
     #region Helper Methods
+
+    private OrdersController CreateController(ClaimsPrincipal principal) =>
+        new(
+            _mockOrderRequestValidator.Object,
+            _mockOrderReviewValidator.Object,
+            Mock.Of<IValidator<SupportingDocumentUploadRequest>>(),
+            Mock.Of<IFileUploadProcessor>(),
+            _mockOrderService.Object)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext { User = principal }
+            }
+        };
+
+    private static ClaimsPrincipal CreatePrincipal(int judgeId, bool canViewOthersSchedule = false)
+    {
+        var claims = new List<Claim>
+        {
+            new(CustomClaimTypes.JudgeId, judgeId.ToString())
+        };
+
+        if (canViewOthersSchedule)
+        {
+            claims.Add(new(CustomClaimTypes.Groups, "jasper-view-others-schedule"));
+        }
+
+        var identity = new ClaimsIdentity(claims, "TestAuthType");
+        return new ClaimsPrincipal(identity);
+    }
 
     private OrderRequestDto CreateValidOrderRequestDto()
     {

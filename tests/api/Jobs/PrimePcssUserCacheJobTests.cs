@@ -1,6 +1,4 @@
 using System;
-using System.Net.Http;
-using Bogus;
 using Hangfire;
 using LazyCache;
 using LazyCache.Providers;
@@ -9,25 +7,22 @@ using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Moq;
-using PCSSCommon.Clients.AuthorizationServices;
 using Scv.Api.Jobs;
+using Scv.Api.Services;
 using Xunit;
 
 namespace tests.api.Jobs;
 
 public class PrimePcssUserCacheJobTests
 {
-    private readonly Faker _faker;
-    private readonly Mock<IAuthorizationServicesClient> _mockPcssAuthorizationServiceClient;
+    private readonly Mock<IPcssAuthorizationService> _authorizationService;
     private readonly Mock<ILogger<PrimePcssUserCacheJob>> _mockLogger;
     private readonly IAppCache _cache;
     private readonly Mock<IMapper> _mapper;
 
     public PrimePcssUserCacheJobTests()
     {
-        _faker = new Faker();
-
-        _mockPcssAuthorizationServiceClient = new Mock<IAuthorizationServicesClient>();
+        _authorizationService = new Mock<IPcssAuthorizationService>();
         _mockLogger = new Mock<ILogger<PrimePcssUserCacheJob>>();
         _mapper = new Mock<IMapper>();
 
@@ -35,10 +30,10 @@ public class PrimePcssUserCacheJobTests
             new MemoryCacheProvider(new MemoryCache(new MemoryCacheOptions()))));
     }
 
-    private Mock<IConfiguration> SetupMockConfiguration(string expiryMinutes = "60")
+    private static Mock<IConfiguration> SetupMockConfiguration(string expiryMinutes = "60")
     {
         var mockConfig = new Mock<IConfiguration>();
-        
+
         var mockExpirySection = new Mock<IConfigurationSection>();
         mockExpirySection.Setup(s => s.Value).Returns(expiryMinutes);
         mockConfig.Setup(c => c.GetSection("Caching:UserExpiryMinutes")).Returns(mockExpirySection.Object);
@@ -55,7 +50,7 @@ public class PrimePcssUserCacheJobTests
             _cache,
             _mapper.Object,
             _mockLogger.Object,
-            _mockPcssAuthorizationServiceClient.Object);
+            _authorizationService.Object);
 
         Assert.Equal(nameof(PrimePcssUserCacheJob), job.JobName);
     }
@@ -72,7 +67,7 @@ public class PrimePcssUserCacheJobTests
             _cache,
             _mapper.Object,
             _mockLogger.Object,
-            _mockPcssAuthorizationServiceClient.Object);
+            _authorizationService.Object);
 
         var schedule = job.CronSchedule;
 
@@ -95,7 +90,7 @@ public class PrimePcssUserCacheJobTests
             _cache,
             _mapper.Object,
             _mockLogger.Object,
-            _mockPcssAuthorizationServiceClient.Object);
+            _authorizationService.Object);
 
         var schedule = job.CronSchedule;
 
@@ -113,7 +108,7 @@ public class PrimePcssUserCacheJobTests
             _cache,
             _mapper.Object,
             _mockLogger.Object,
-            _mockPcssAuthorizationServiceClient.Object);
+            _authorizationService.Object);
 
         var schedule = job.CronSchedule;
 
@@ -131,7 +126,7 @@ public class PrimePcssUserCacheJobTests
             _cache,
             _mapper.Object,
             _mockLogger.Object,
-            _mockPcssAuthorizationServiceClient.Object);
+            _authorizationService.Object);
 
         Assert.Throws<ArgumentException>(() => _ = job.CronSchedule);
     }

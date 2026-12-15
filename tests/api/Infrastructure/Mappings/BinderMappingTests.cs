@@ -2,12 +2,12 @@ using System;
 using System.Collections.Generic;
 using JCCommon.Clients.FileServices;
 using Mapster;
-using Scv.Api.Documents;
 using Scv.Api.Infrastructure.Mappings;
-using Scv.Api.Models;
-using Scv.Api.Models.Civil.Detail;
-using Scv.Api.Models.Criminal.Detail;
 using Scv.Db.Models;
+using Scv.Models;
+using Scv.Models.Civil.Detail;
+using Scv.Models.Criminal.Detail;
+using Scv.Models.Document;
 using Xunit;
 
 namespace tests.api.Infrastructure.Mappings;
@@ -19,7 +19,7 @@ public class BinderMappingTests
     public BinderMappingTests()
     {
         _config = new TypeAdapterConfig();
-        new BinderMapping().Register(_config);
+        BinderMapping.Register(_config);
     }
 
     #region BinderDto to Binder Mapping Tests
@@ -151,6 +151,25 @@ public class BinderMappingTests
         Assert.Equal(expectedInt, result.DocumentType);
     }
 
+    [Theory]
+    [InlineData("", null)]
+    [InlineData("   ", null)]
+    [InlineData("12", 12)]
+    [InlineData("ABC", null)]
+    public void BinderDocumentDto_To_BinderDocument_Should_Safely_Map_FileSeqNo(string fileSeqNo, int? expected)
+    {
+        var documentDto = new BinderDocumentDto
+        {
+            DocumentId = "doc-1",
+            DocumentType = DocumentType.File,
+            FileSeqNo = fileSeqNo
+        };
+
+        var result = documentDto.Adapt<BinderDocument>(_config);
+
+        Assert.Equal(expected, result.FileSeqNo);
+    }
+
     #endregion
 
     #region BinderDocument to BinderDocumentDto Mapping Tests
@@ -216,7 +235,7 @@ public class BinderMappingTests
         Assert.Equal(criminalDoc.ImageId, result.DocumentId);
         Assert.Equal(criminalDoc.DocumentTypeDescription, result.FileName);
         Assert.Equal(criminalDoc.Category, result.Category);
-        Assert.Equal(issueDate, result.FiledDt);    
+        Assert.Equal(issueDate, result.FiledDt);
     }
 
     [Fact]
@@ -227,7 +246,7 @@ public class BinderMappingTests
             DocmId = "crim-doc-123",
             ImageId = "image-456",
             DocumentTypeDescription = "ROP Document",
-            Category = DocumentCategory.ROP
+            Category = DocumentCategories.ROP
         };
 
         var result = criminalDoc.Adapt<BinderDocumentDto>(_config);
@@ -306,7 +325,7 @@ public class BinderMappingTests
         var civilDoc = new CivilDocument
         {
             CivilDocumentId = "civil-doc-123",
-            DocumentTypeCd = DocumentCategory.CSR,
+            DocumentTypeCd = DocumentCategories.CSR,
             DocumentTypeDescription = "Court Summary Report"
         };
 
@@ -506,7 +525,7 @@ public class BinderMappingTests
             new()
             {
                 CivilDocumentId = "doc-1",
-                DocumentTypeCd = DocumentCategory.CSR,
+                DocumentTypeCd = DocumentCategories.CSR,
                 ImageId = "image-1",
                 DocumentTypeDescription = "Court Summary Report",
                 FileSeqNo = "1",
@@ -540,7 +559,7 @@ public class BinderMappingTests
 
         // First document assertions
         Assert.Equal("doc-1", result[0].DocumentId);
-        Assert.Equal(DocumentCategory.CSR, result[0].Category);
+        Assert.Equal(DocumentCategories.CSR, result[0].Category);
         Assert.Equal("image-1", result[0].ImageId);
         Assert.Equal("Court Summary Report", result[0].FileName);
         Assert.Equal(DocumentType.CourtSummary, result[0].DocumentType);
@@ -570,7 +589,7 @@ public class BinderMappingTests
     {
         var criminalDocs = new List<CriminalDocument>
         {
-            new() { DocmId = "doc-1", Category = DocumentCategory.ROP },
+            new() { DocmId = "doc-1", Category = DocumentCategories.ROP },
             new() { DocmId = "doc-2", Category = "OTHER" }
         };
 

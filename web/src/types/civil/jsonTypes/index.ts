@@ -15,7 +15,7 @@ export interface partyAliasType {
 
 export interface partyCounselType {
   counselId: string;
-  counselFullName: string;
+  fullNm: string;
 }
 
 export interface partyType {
@@ -98,6 +98,7 @@ export interface civilDocumentType {
   issue: civilDocumentIssueType[];
   civilDocumentId: string;
   imageId: string;
+  transcriptOrderId: string;
   fileSeqNo: string;
   documentTypeCd: string;
   affidavitNo: string;

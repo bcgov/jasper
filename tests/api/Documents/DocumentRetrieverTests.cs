@@ -1,11 +1,12 @@
 using System;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Moq;
 using Scv.Api.Documents;
 using Scv.Api.Documents.Strategies;
-using Scv.Api.Models.Document;
+using Scv.Models.Document;
 using Xunit;
 
 namespace tests.api.Documents;
@@ -34,14 +35,18 @@ public class DocumentRetrieverTest
 
         var strategyMock = new Mock<IDocumentStrategy>();
         strategyMock.SetupGet(s => s.Type).Returns(DocumentType.File);
-        strategyMock.Setup(s => s.Invoke(requestData)).ReturnsAsync(expectedStream);
+        strategyMock
+            .Setup(s => s.Invoke(requestData, CancellationToken.None))
+            .ReturnsAsync(expectedStream);
 
         var retriever = new DocumentRetriever([strategyMock.Object], _logger.Object);
 
         var result = await retriever.Retrieve(request);
 
         Assert.Same(expectedStream, result);
-        strategyMock.Verify(s => s.Invoke(requestData), Times.Once);
+        strategyMock.Verify(
+            s => s.Invoke(requestData, CancellationToken.None),
+            Times.Once);
     }
 
     [Fact]

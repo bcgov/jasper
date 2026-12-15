@@ -8,9 +8,13 @@ export class UserService extends ServiceBase {
   }
 
   async requestAccess(): Promise<UserInfo> {
-    return await this.httpService.put<UserInfo>(`api/users/request-access`, {
-      skipErrorHandler: true,
-    });
+    return await this.httpService.put<UserInfo>(
+      `api/users/request-access`,
+      {},
+      {},
+      'json',
+      { suppressErrorNotification: true }
+    );
   }
 
   async getMyUser(): Promise<UserInfo> {
@@ -21,5 +25,21 @@ export class UserService extends ServiceBase {
     await this.httpService.post<void>(`api/users/me/release-notes`, {
       version,
     });
+  }
+
+  getSignature(): Promise<Blob> {
+    return this.httpService.get<Blob>(
+      `api/users/me/signature`,
+      {},
+      { responseType: 'blob' }
+    );
+  }
+
+  getInitials(): Promise<Blob> {
+    return this.httpService.get<Blob>(
+      `api/users/me/initials`,
+      {},
+      { responseType: 'blob' }
+    );
   }
 }

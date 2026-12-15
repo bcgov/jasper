@@ -2,6 +2,10 @@ import shared from '@/components/shared';
 import { BinderService } from '@/services';
 import { useCommonStore } from '@/stores';
 import { DocumentRequestType } from '@/types/shared';
+import {
+  SCHEDULED_CATEGORY_FILTER,
+  UNCATEGORIZED_CATEGORY_FILTER,
+} from '@/utils/categoryFilterUtils';
 import { shallowMount } from '@vue/test-utils';
 import CivilDocumentsView from 'CMP/case-details/civil/CivilDocumentsView.vue';
 import { beforeEach, describe, expect, it, Mock, vi } from 'vitest';
@@ -30,6 +34,10 @@ const mockBinderService = {
   updateBinder: vi.fn(),
   deleteBinder: vi.fn(),
 } as unknown as BinderService;
+
+const mockLookupService = {
+  getRoles: vi.fn().mockResolvedValue([]),
+};
 
 describe('CivilDocumentsView.vue', () => {
   let wrapper: any;
@@ -88,26 +96,39 @@ describe('CivilDocumentsView.vue', () => {
       imageId: '456',
     },
   ];
-  beforeEach(() => {
-    wrapper = shallowMount(CivilDocumentsView, {
-      props: { documents: mockDocuments },
+  const mountView = (documents = mockDocuments) => {
+    return shallowMount(CivilDocumentsView, {
+      props: {
+        documents,
+        courtClassCd: 'F',
+        fileId: 'PF-123',
+      },
       global: {
         provide: {
           binderService: mockBinderService,
+          lookupService: mockLookupService,
         },
       },
     });
+  };
+
+  beforeEach(() => {
     commonStore = {
+      roles: [],
       setRoles: vi.fn(),
     };
     (useCommonStore as any).mockReturnValue(commonStore);
+    mockLookupService.getRoles.mockResolvedValue([]);
+    wrapper = mountView();
   });
 
   it('renders the component correctly', () => {
     (mockBinderService.getBinders as Mock).mockResolvedValue([]);
 
     expect(wrapper.exists()).toBe(true);
-    expect(wrapper.find('v-select').exists()).toBe(true);
+    expect(wrapper.findComponent({ name: 'ChipMultiSelect' }).exists()).toBe(
+      true
+    );
     expect(wrapper.findComponent({ name: 'JudicialBinder' }).exists()).toBe(
       true
     );
@@ -115,7 +136,7 @@ describe('CivilDocumentsView.vue', () => {
   });
 
   it('filters documents by selected type', async () => {
-    wrapper.vm.selectedCategory = 'CSR';
+    wrapper.vm.selectedCategories = ['csr'];
 
     expect(wrapper.vm.filteredDocuments).toEqual([mockDocuments[0]]);
   });
@@ -163,24 +184,58 @@ describe('CivilDocumentsView.vue', () => {
     expect(wrapper.vm.selectedBinderItems).toEqual([]);
   });
 
+  it('removeDocumentFromBinder should remove deleted documents from selected binder items', async () => {
+    wrapper.vm.currentBinder = {
+      id: 'binder-1',
+      labels: {},
+      documents: [
+        {
+          documentId: '1',
+          order: 0,
+          documentType: DocumentRequestType.CourtSummary,
+          fileName: 'Civil Document 1',
+        },
+        {
+          documentId: '2',
+          order: 1,
+          documentType: DocumentRequestType.File,
+          fileName: 'Civil Document 2',
+        },
+      ],
+    };
+    wrapper.vm.selectedBinderItems = [mockDocuments[0]];
+    (mockBinderService.updateBinder as Mock).mockResolvedValue({
+      succeeded: true,
+      payload: wrapper.vm.currentBinder,
+    });
+
+    await wrapper.vm.removeDocumentFromBinder('1');
+    await nextTick();
+
+    expect(wrapper.vm.selectedBinderItems).toEqual([]);
+  });
+
   it('inserts "Scheduled" option when a document has a next appearance date', async () => {
     expect(wrapper.vm.documentCategories[0]).toEqual({
       title: 'Scheduled',
-      value: 'Scheduled',
+      value: SCHEDULED_CATEGORY_FILTER,
+      count: 2,
     });
   });
 
   it(`renames 'CSR' to 'Court Summary' in the document categories`, async () => {
     expect(wrapper.vm.documentCategories[1]).toEqual({
       title: 'Court Summary',
-      value: 'CSR',
+      value: 'csr',
+      count: 1,
     });
   });
 
   it(`renames 'Affidavits' to 'Affidavits/Financial Stmts' in the document categories`, async () => {
     expect(wrapper.vm.documentCategories[4]).toEqual({
       title: 'Affidavits/Financial Stmts',
-      value: 'Affidavits',
+      value: 'affidavits',
+      count: 1,
     });
   });
 
@@ -199,7 +254,7 @@ describe('CivilDocumentsView.vue', () => {
           ' - ' +
           mockDocuments[0].documentTypeDescription +
           ' - ' +
-          '01 Jan 2023',
+          '01-Jan-2023',
       }),
     ]);
   });
@@ -223,7 +278,7 @@ describe('CivilDocumentsView.vue', () => {
       await wrapper.vm.addDocumentToBinder(mockDocuments[4]);
 
       expect(wrapper.vm.currentBinder.documents).toHaveLength(1);
-      expect(wrapper.vm.currentBinder.documents[0]).toEqual({
+      expect(wrapper.vm.currentBinder.documents[0]).toMatchObject({
         documentId: '5',
         order: 0,
         documentType: DocumentRequestType.Transcript,
@@ -241,12 +296,13 @@ describe('CivilDocumentsView.vue', () => {
       await wrapper.vm.addDocumentToBinder(transcriptWithoutOrderId);
 
       expect(wrapper.vm.currentBinder.documents).toHaveLength(1);
-      expect(wrapper.vm.currentBinder.documents[0]).toEqual({
+      expect(wrapper.vm.currentBinder.documents[0]).toMatchObject({
         documentId: '5',
         order: 0,
         documentType: DocumentRequestType.Transcript,
         fileName: 'Transcript Document',
       });
+      expect(wrapper.vm.currentBinder.documents[0].orderId).toBeUndefined();
     });
 
     it('should set correct order for multiple documents', async () => {
@@ -279,13 +335,13 @@ describe('CivilDocumentsView.vue', () => {
       await wrapper.vm.addSelectedItemsToBinder();
 
       expect(wrapper.vm.currentBinder.documents).toHaveLength(2);
-      expect(wrapper.vm.currentBinder.documents[0]).toEqual({
+      expect(wrapper.vm.currentBinder.documents[0]).toMatchObject({
         documentId: '1',
         order: 0,
         documentType: DocumentRequestType.File,
         fileName: 'Civil Document 1',
       });
-      expect(wrapper.vm.currentBinder.documents[1]).toEqual({
+      expect(wrapper.vm.currentBinder.documents[1]).toMatchObject({
         documentId: '5',
         order: 1,
         documentType: DocumentRequestType.Transcript,
@@ -354,20 +410,13 @@ describe('CivilDocumentsView.vue', () => {
         payload: mockBinders,
       });
 
-      wrapper = shallowMount(CivilDocumentsView, {
-        props: { documents: mockDocuments },
-        global: {
-          provide: {
-            binderService: mockBinderService,
-          },
-        },
-      });
+      wrapper = mountView();
 
       await nextTick();
     });
 
     it('does not filter judicial binder documents by category', async () => {
-      wrapper.vm.selectedCategory = 'CSR';
+      wrapper.vm.selectedCategories = ['csr'];
       await nextTick();
 
       expect(wrapper.vm.filteredDocuments).toHaveLength(1);
@@ -380,13 +429,77 @@ describe('CivilDocumentsView.vue', () => {
     });
 
     it('filters all documents table by category', async () => {
-      wrapper.vm.selectedCategory = 'ROP';
+      wrapper.vm.selectedCategories = ['rop'];
       await nextTick();
 
       expect(wrapper.vm.filteredDocuments).toHaveLength(1);
       expect(wrapper.vm.filteredDocuments[0].category).toBe('ROP');
       expect(wrapper.vm.filteredDocuments[0].civilDocumentId).toBe('2');
     });
+
+    it('filters by multiple categories simultaneously', async () => {
+      wrapper.vm.selectedCategories = ['csr', 'rop'];
+      await nextTick();
+
+      expect(
+        wrapper.vm.filteredDocuments.map((document) => document.civilDocumentId)
+      ).toEqual(['1', '2']);
+    });
+
+    it('shows all documents for empty selection and Select All', async () => {
+      wrapper.vm.selectedCategories = [];
+      await nextTick();
+      const emptySelectionIds = wrapper.vm.filteredDocuments.map(
+        (document) => document.civilDocumentId
+      );
+
+      wrapper.vm.selectedCategories = wrapper.vm.documentCategories.map(
+        (category) => category.value
+      );
+      await nextTick();
+
+      expect(
+        wrapper.vm.filteredDocuments.map((document) => document.civilDocumentId)
+      ).toEqual(emptySelectionIds);
+    });
+  });
+
+  it('keeps a genuine Other category separate from uncategorized documents', async () => {
+    wrapper = mountView([
+      { ...mockDocuments[0], civilDocumentId: 'other', category: ' Other ' },
+      { ...mockDocuments[1], civilDocumentId: 'empty', category: ' ' },
+    ] as any);
+
+    wrapper.vm.selectedCategories = ['other'];
+    await nextTick();
+    expect(wrapper.vm.documentCategories).toEqual([
+      { title: 'Other', value: 'other', count: 1 },
+      {
+        title: 'Uncategorized',
+        value: UNCATEGORIZED_CATEGORY_FILTER,
+        count: 1,
+      },
+    ]);
+    expect(
+      wrapper.vm.filteredDocuments.map((document) => document.civilDocumentId)
+    ).toEqual(['other']);
+
+    wrapper.vm.selectedCategories = [UNCATEGORIZED_CATEGORY_FILTER];
+    await nextTick();
+    expect(
+      wrapper.vm.filteredDocuments.map((document) => document.civilDocumentId)
+    ).toEqual(['empty']);
+  });
+
+  it('deduplicates normalized categories and reports their combined count', () => {
+    wrapper = mountView([
+      { ...mockDocuments[0], civilDocumentId: 'csr-1', category: ' CSR ' },
+      { ...mockDocuments[1], civilDocumentId: 'csr-2', category: 'csr' },
+    ] as any);
+
+    expect(wrapper.vm.documentCategories).toEqual([
+      { title: 'Court Summary', value: 'csr', count: 2 },
+    ]);
   });
 
   describe('Unique documents', () => {
@@ -424,18 +537,7 @@ describe('CivilDocumentsView.vue', () => {
     ];
 
     beforeEach(async () => {
-      wrapper = shallowMount(CivilDocumentsView, {
-        props: {
-          documents: duplicateDocuments,
-          courtClassCd: 'F',
-          fileId: 'PF-123',
-        },
-        global: {
-          provide: {
-            binderService: mockBinderService,
-          },
-        },
-      });
+      wrapper = mountView(duplicateDocuments as any);
 
       await nextTick();
     });
@@ -456,7 +558,32 @@ describe('CivilDocumentsView.vue', () => {
     });
 
     it('uses deduplicated documents for category counts', () => {
-      expect(wrapper.vm.categoryCount('CSR')).toBe(1);
+      expect(wrapper.vm.categoryCount('csr')).toBe(1);
+    });
+
+    it('removes stale selected categories that are no longer valid', async () => {
+      wrapper.vm.selectedCategories = [SCHEDULED_CATEGORY_FILTER];
+
+      await wrapper.setProps({
+        documents: [
+          {
+            civilDocumentId: '10',
+            category: 'CSR',
+            documentTypeDescription: 'Civil Document 10',
+            filedDt: '2024-04-01',
+            filedBy: [{ roleTypeCode: 'Role10' }],
+            fileSeqNo: '10',
+            issue: [{ issueTypeDesc: 'Issue10' }],
+            documentSupport: [{ actCd: 'Act10' }],
+            nextAppearanceDt: '',
+          },
+        ],
+      });
+
+      await nextTick();
+
+      expect(wrapper.vm.selectedCategories).toEqual([]);
+      expect(wrapper.vm.allDocumentsSectionTitle).toBe('All Documents');
     });
   });
 });

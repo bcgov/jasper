@@ -9,15 +9,18 @@ using MapsterMapper;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json.Serialization;
-using Scv.Api.Helpers;
-using Scv.Api.Helpers.ContractResolver;
-using Scv.Api.Helpers.Extensions;
-using Scv.Api.Models.Civil.AppearanceDetail;
-using Scv.Api.Models.Civil.Appearances;
-using Scv.Api.Models.Civil.Detail;
-using Scv.Api.Models.Search;
+using Scv.Core.ContractResolver;
+using Scv.Core.Helpers;
+using Scv.Core.Helpers.Extensions;
 using Scv.Db.Models;
-using CivilAppearanceMethod = Scv.Api.Models.Civil.AppearanceDetail.CivilAppearanceMethod;
+using Scv.Models.Civil.AppearanceDetail;
+using Scv.Models.Civil.Appearances;
+using Scv.Models.Civil.Detail;
+using Scv.Models.Document;
+using Scv.Models.Search;
+using CivilAppearanceMethod = Scv.Models.Civil.AppearanceDetail.CivilAppearanceMethod;
+using CounselNameDescriptor = PCSSCommon.Models.CounselNameDescriptor;
+using PCSSFileDetailServices = PCSSCommon.Clients.FileDetailServices;
 
 namespace Scv.Api.Services.Files
 {
@@ -36,6 +39,7 @@ namespace Scv.Api.Services.Files
         private readonly string _requestPartId;
         private readonly List<string> _filterOutDocumentTypes;
         private readonly ClaimsPrincipal _currentUser;
+        private readonly PCSSFileDetailServices.FileDetailClient _pcssFileDetailClient;
 
         #endregion Variables
 
@@ -48,12 +52,14 @@ namespace Scv.Api.Services.Files
             LocationService locationService,
             IAppCache cache,
             ClaimsPrincipal user,
-            ILogger<CivilFilesService> logger)
+            ILogger<CivilFilesService> logger,
+            PCSSFileDetailServices.FileDetailClient pcssFileDetailClient)
         {
             _filesClient = filesClient;
             _filesClient.JsonSerializerSettings.ContractResolver = new SafeContractResolver { NamingStrategy = new CamelCaseNamingStrategy() };
             _lookupService = lookupService;
             _locationService = locationService;
+            _pcssFileDetailClient = pcssFileDetailClient;
             _mapper = mapper;
             _cache = cache;
             _applicationCode = configuration.GetNonEmptyValue("Request:ApplicationCd");
@@ -61,7 +67,7 @@ namespace Scv.Api.Services.Files
             _requestPartId = user?.ParticipantId() ?? configuration.GetNonEmptyValue("Request:PartId");
 
             _logger = logger;
-            _filterOutDocumentTypes = configuration.GetNonEmptyValue("ExcludeDocumentTypeCodesForCounsel").Split(",").ToList();
+            _filterOutDocumentTypes = [.. configuration.GetNonEmptyValue("ExcludeDocumentTypeCodesForCounsel").Split(",")];
             _currentUser = user;
         }
 
@@ -113,7 +119,7 @@ namespace Scv.Api.Services.Files
             var finalResult = new FileSearchResponse
             {
                 RecCount = totalCount.ToString(),
-                FileDetail = combinedFileDetails.ToList(),
+                FileDetail = [.. combinedFileDetails],
                 ResponseMessageTxt = message
             };
 
@@ -140,8 +146,8 @@ namespace Scv.Api.Services.Files
         {
             var fileDetails = new List<RedactedCivilFileDetailResponse>();
             CourtClassCd courtClass = CourtClassCd.A;
-            var courtClassSet = fileNumber.Contains("-") && Enum.TryParse(fileNumber.Split("-")[0], out courtClass);
-            fileNumber = fileNumber.Contains("-") ? fileNumber.Split("-")[1] : fileNumber;
+            var courtClassSet = fileNumber.Contains('-') && Enum.TryParse(fileNumber.Split("-")[0], out courtClass);
+            fileNumber = fileNumber.Contains('-') ? fileNumber.Split("-")[1] : fileNumber;
 
             var fileSearchResponse = await SearchAsync(new FilesCivilQuery
             {
@@ -164,7 +170,7 @@ namespace Scv.Api.Services.Files
 
             //Return the basic entry without doing a lookup.
             if (fileIdAndAppearanceDate.Count == 1)
-                return new List<RedactedCivilFileDetailResponse> { new RedactedCivilFileDetailResponse { PhysicalFileId = fileIdAndAppearanceDate.First().PhysicalFileId } };
+                return [new RedactedCivilFileDetailResponse { PhysicalFileId = fileIdAndAppearanceDate[0].PhysicalFileId }];
 
             var fileDetailTasks = new List<Task<CivilFileDetailResponse>>();
             foreach (var fileId in fileIdAndAppearanceDate)
@@ -238,7 +244,7 @@ namespace Scv.Api.Services.Files
             }
 
             var fileContentCivilFile = fileContentTask.Result?.CivilFile?.First(cf => cf.PhysicalFileID == fileId);
-            var partyTask = PopulateDetailParties(detail.Party, courtListParties);
+            var partyTask = PopulateDetailParties(detail.PhysicalFileId, detail.Party, courtListParties);
             var documentTask = PopulateDetailDocuments(detail.Document, detail, fileContentCivilFile, isVcUser, isStaff);
             var hearingRestrictionTask = PopulateDetailHearingRestrictions(fileDetailTask.Result.HearingRestriction);
 
@@ -373,11 +379,15 @@ namespace Scv.Api.Services.Files
 
             var csrDocs = PopulateDetailCsrsDocuments([.. fileDetailTask.Result.Appearance.Where(a => documentIds.Contains(a.AppearanceId))]);
 
-            var otherDocs = detail.Document.Where(d => documentIds.Contains(d.CivilDocumentId));
+            // Deduplicate duplicate raw entries coming from file detail payload.
+            var otherDocs = detail.Document
+                .Where(d => documentIds.Contains(d.CivilDocumentId))
+                .GroupBy(d => new { d.CivilDocumentId })
+                .Select(g => g.First());
 
             var binderDocuments = await PopulateDetailDocuments([.. csrDocs.Concat(otherDocs)], detail, fileContentCivilFile, false, false);
 
-            return binderDocuments;
+            return [.. binderDocuments.Where(bd => documentIds.Contains(bd.CivilDocumentId))]; // Must re-apply document id filter to avoid reference documents being re-added by PopulateDetailDocuments.
         }
 
         #endregion Methods
@@ -485,7 +495,7 @@ namespace Scv.Api.Services.Files
                 document.Category = categories[i];
                 document.DocumentTypeDescription = descriptions[i];
                 document.ImageId = (document.SealedYN == "Y" && isStaff) ? null : document.ImageId;
-                document.NextAppearanceDt = document.Appearance?.Where(app => DateTime.TryParse(app?.AppearanceDate, out DateTime appearanceDate) && appearanceDate >= DateTime.Today).FirstOrDefault()?.AppearanceDate;
+                document.NextAppearanceDt = document.Appearance?.FirstOrDefault(app => DateTime.TryParse(app?.AppearanceDate, out DateTime appearanceDate) && appearanceDate >= DateTime.Today)?.AppearanceDate;
                 document.Appearance = null;
                 document.SwornByNm = documentFromFileContent?.SwornByNm;
                 document.AffidavitNo = documentFromFileContent?.AffidavitNo;
@@ -508,7 +518,7 @@ namespace Scv.Api.Services.Files
                     CivilDocumentId = refDoc.ReferenceDocumentId,
                     DocumentTypeCd = refDoc.ReferenceDocumentTypeCd,
                     DocumentTypeDescription = "Reference", // TODO: temporary, requires future module to handle JASPER document category mapping.
-                    Category = DocumentCategory.LITIGANT,
+                    Category = DocumentCategories.LITIGANT,
                     ImageId = refDoc.ObjectGuid,
                     FiledDt = refDoc.EnterDtm,
                     Issue = [],
@@ -520,11 +530,21 @@ namespace Scv.Api.Services.Files
             return documents;
         }
 
-        private async Task<ICollection<CivilParty>> PopulateDetailParties(ICollection<CivilParty> parties, ICollection<ClParty> courtListParties)
+        private async Task<ICollection<CivilParty>> PopulateDetailParties(
+            string fileId,
+            ICollection<CivilParty> parties,
+            ICollection<ClParty> courtListParties)
         {
+            var pcssFileDetail = await GetPcssCivilFileDetailAsync(fileId);
+
             //Populate extra fields for party.
             foreach (var party in parties)
             {
+                if (pcssFileDetail != null)
+                {
+                    party.Counsel = PopulatePartyCounsel(party, pcssFileDetail);
+                }
+
                 var courtListParty = courtListParties.FirstOrDefault(clp => clp.PartyId == party.PartyId);
                 if (courtListParty != null)
                 {
@@ -583,6 +603,52 @@ namespace Scv.Api.Services.Files
             return civilHearingRestrictions;
         }
 
+        private static List<CvfcCounsel> PopulatePartyCounsel(CivilParty party, PCSSCommon.Models.CivilFileDetail pcssCivilFileDetail)
+        {
+            var pcssParty = pcssCivilFileDetail?
+                .Party?
+                .FirstOrDefault(p => p.PartyId == party.PartyId);
+            if (pcssParty == null)
+            {
+                return [];
+            }
+
+            // Mirrors PCSS's logic for determining counsel name. JC's counsel is inaccurate, which can mislead users.
+            if (CounselNameDescriptor.IsSelfRepresented(pcssParty.SelfRepresentedYn))
+            {
+                return [new CvfcCounsel { FullNm = CounselNameDescriptor.SELF_REPRESENTED }];
+            }
+
+            if (pcssParty.Counsel is { } pcssCounsel)
+            {
+                var fullNm = CounselNameDescriptor.FullName(pcssCounsel);
+
+                return string.IsNullOrWhiteSpace(fullNm)
+                    ? []
+                    : [new CvfcCounsel { FullNm = fullNm }];
+            }
+
+            if (pcssParty.CeisCounsel is { } ceisCounsel)
+            {
+                return [.. ceisCounsel
+                    .Where(c => c != null
+                        && !string.IsNullOrWhiteSpace(c.FullNm))
+                    .Select(c => new CvfcCounsel { FullNm = $"CEIS: {c.FullNm}" })];
+            }
+
+            return [];
+        }
+
+        private async Task<PCSSCommon.Models.CivilFileDetail> GetPcssCivilFileDetailAsync(string fileId)
+        {
+            if (!double.TryParse(fileId, out double physicalFileId))
+            {
+                return null;
+            }
+            async Task<PCSSCommon.Models.CivilFileDetail> PcssCivilFileDetailAsync() => await _pcssFileDetailClient.GetCivilFileDetailAsync(physicalFileId);
+            return await _cache.GetOrAddAsync($"{nameof(PcssCivilFileDetailAsync)}-{physicalFileId}", PcssCivilFileDetailAsync);
+        }
+
         #endregion Civil Details
 
         #region Civil Appearance Details
@@ -602,22 +668,6 @@ namespace Scv.Api.Services.Files
 
             await Task.WhenAll(tasks);
             return appearanceMethods;
-        }
-
-        private async Task<CivilAdjudicator> PopulateDetailedAppearanceAdjudicator(CvfcPreviousAppearance previousAppearance, ICollection<JCCommon.Clients.FileServices.CivilAppearanceMethod> civilAppearanceMethods)
-        {
-            if (previousAppearance == null)
-                return null;
-
-            var appearanceMethodCd = civilAppearanceMethods.FirstOrDefault(am => am.RoleTypeCd == "ADJ")?.AppearanceMethodCd;
-            return new CivilAdjudicator
-            {
-                FullName = previousAppearance.AdjudicatorName,
-                AdjudicatorAppearanceMethod = previousAppearance.AdjudicatorAppearanceMethod,
-                AdjudicatorAppearanceMethodDesc = await _lookupService.GetCivilAssetsDescription(previousAppearance.AdjudicatorAppearanceMethod),
-                AppearanceMethodCd = appearanceMethodCd,
-                AppearanceMethodDesc = await _lookupService.GetCivilAssetsDescription(appearanceMethodCd)
-            };
         }
 
         /// <summary>

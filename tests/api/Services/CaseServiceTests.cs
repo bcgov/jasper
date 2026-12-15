@@ -9,10 +9,12 @@ using LazyCache.Providers;
 using Mapster;
 using MapsterMapper;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Moq;
 using Scv.Api.Infrastructure.Mappings;
 using Scv.Api.Services;
+using Scv.Db.Contexts;
 using Scv.Db.Models;
 using Scv.Db.Repositories;
 using Xunit;
@@ -35,9 +37,10 @@ public class CaseServiceTests
         config.Apply(new AccessControlManagementMapping());
         var mapper = new Mapper(config);
         var logger = new Mock<ILogger<CaseService>>();
+        var dbContext = new JasperDbContext(new DbContextOptionsBuilder<JasperDbContext>().Options);
 
         _mockRepo = new Mock<IRepositoryBase<Case>>();
-        _caseService = new CaseService(cachingService, mapper, logger.Object, _mockRepo.Object);
+        _caseService = new CaseService(cachingService, mapper, logger.Object, _mockRepo.Object, dbContext);
 
         _testJudgeId = _faker.Random.Int();
     }
@@ -63,7 +66,7 @@ public class CaseServiceTests
     [Fact]
     public async Task AddReservedJudgementAsync_ShouldReturnSuccess()
     {
-        var mockJudgement = new Scv.Api.Models.CaseDto();
+        var mockJudgement = new Scv.Models.CaseDto();
         _mockRepo.Setup(r => r.AddAsync(It.IsAny<Case>())).Returns(Task.CompletedTask);
 
         var result = await _caseService.AddAsync(mockJudgement);
@@ -76,7 +79,7 @@ public class CaseServiceTests
     [Fact]
     public async Task AddRangeReservedJudgementAsync_ShouldReturnSuccess()
     {
-        var mockJudgements = new List<Scv.Api.Models.CaseDto>();
+        var mockJudgements = new List<Scv.Models.CaseDto>();
         _mockRepo.Setup(r => r.AddRangeAsync(It.IsAny<List<Case>>())).Returns(Task.CompletedTask);
 
         var result = await _caseService.AddRangeAsync(mockJudgements);
@@ -89,8 +92,8 @@ public class CaseServiceTests
     [Fact]
     public async Task DeleteRangeReservedJudgementAsync_ShouldInvokeWhenEntitiesFound()
     {
-        var mockJudgementDto = new Scv.Api.Models.CaseDto() { Id = "test-id" };
-        var mockJudgements = new List<Scv.Api.Models.CaseDto>() { mockJudgementDto };
+        var mockJudgementDto = new Scv.Models.CaseDto() { Id = "test-id" };
+        var mockJudgements = new List<Scv.Models.CaseDto>() { mockJudgementDto };
         _mockRepo.Setup(r => r.DeleteRangeAsync(It.IsAny<List<Case>>())).Returns(Task.CompletedTask);
         var mockJudgementEntity = new Case();
         _mockRepo.Setup(r => r.GetByIdAsync(It.IsAny<string>())).Returns(Task.FromResult(mockJudgementEntity));
@@ -105,8 +108,8 @@ public class CaseServiceTests
     [Fact]
     public async Task DeleteRangeReservedJudgementAsync_ShouldNotInvokeWhenEntitiesNotFound()
     {
-        var mockJudgementDto = new Scv.Api.Models.CaseDto() { Id = "test-id" };
-        var mockJudgements = new List<Scv.Api.Models.CaseDto>() { mockJudgementDto };
+        var mockJudgementDto = new Scv.Models.CaseDto() { Id = "test-id" };
+        var mockJudgements = new List<Scv.Models.CaseDto>() { mockJudgementDto };
         _mockRepo.Setup(r => r.DeleteRangeAsync(It.IsAny<List<Case>>())).Returns(Task.CompletedTask);
         var mockJudgementEntity = new Case();
 

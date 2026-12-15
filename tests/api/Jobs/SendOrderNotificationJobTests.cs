@@ -3,12 +3,13 @@ using System.Threading.Tasks;
 using Bogus;
 using Microsoft.Extensions.Logging;
 using Moq;
+using Scv.Api.Infrastructure.Options;
 using Scv.Api.Jobs;
-using Scv.Api.Models;
-using Scv.Api.Models.AccessControlManagement;
-using Scv.Api.Models.Order;
 using Scv.Api.Services;
-using Scv.Api.SignalR;
+using Scv.Api.SignalR.Notifications;
+using Scv.Models;
+using Scv.Models.AccessControlManagement;
+using Scv.Models.Order;
 using Xunit;
 
 namespace tests.api.Jobs;
@@ -22,6 +23,7 @@ public class SendOrderNotificationJobTests
     private readonly Mock<INotificationService> _mockNotificationService;
     private readonly Mock<ILogger<OrderReceivedAckNotification>> _mockOrderReceivedAckLogger;
     private readonly Mock<ILogger<SendOrderNotificationJob>> _mockLogger;
+    private readonly OrderReceivedAckNotification _orderReceivedAck;
     private readonly SendOrderNotificationJob _job;
 
     public SendOrderNotificationJobTests()
@@ -39,16 +41,47 @@ public class SendOrderNotificationJobTests
             It.IsAny<NotificationDto<OrderReceivedNotificationPayload>>()))
             .Returns(Task.CompletedTask);
 
-        var orderReceivedAck = new OrderReceivedAckNotification(
+        _orderReceivedAck = new OrderReceivedAckNotification(
             _mockNotificationService.Object,
             _mockOrderReceivedAckLogger.Object);
 
-        _job = new SendOrderNotificationJob(
+        // No notification filters are configured, so every order is emailed.
+        _job = CreateJob();
+    }
+
+    private SendOrderNotificationJob CreateJob(OrderNotificationOptions options = null)
+    {
+        return new SendOrderNotificationJob(
             _mockJudgeService.Object,
             _mockEmailTemplateService.Object,
             _mockUserService.Object,
-            orderReceivedAck,
-            _mockLogger.Object);
+            _orderReceivedAck,
+            _mockLogger.Object,
+            Microsoft.Extensions.Options.Options.Create(options ?? new OrderNotificationOptions()));
+    }
+
+    private UserDto SetupJudgeAndUser(int judgeId, string email)
+    {
+        var databaseUser = new UserDto
+        {
+            Id = _faker.Random.AlphaNumeric(24),
+            FirstName = "Test",
+            LastName = "Judge",
+            Email = email,
+            JudgeId = judgeId
+        };
+
+        _mockJudgeService.Setup(s => s.GetJudge(judgeId))
+            .ReturnsAsync(CreateActiveJudge(judgeId));
+        _mockUserService.Setup(s => s.GetByJudgeIdAsync(judgeId))
+            .ReturnsAsync(databaseUser);
+        _mockEmailTemplateService.Setup(s => s.SendEmailTemplateAsync(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<object>()))
+            .Returns(Task.CompletedTask);
+
+        return databaseUser;
     }
 
     [Fact]
@@ -101,6 +134,249 @@ public class SendOrderNotificationJobTests
     }
 
     [Fact]
+    public async Task Execute_LogsInformation_AndSkips_WhenOrderDoesNotMatchPriorityFilter()
+    {
+        var judgeId = _faker.Random.Int(1, 1000);
+        var physicalFileId = _faker.Random.Int(1, 9999);
+        var orderRequestDto = CreateValidOrderRequestDto(priorityType: null);
+        orderRequestDto.PhysicalFileId = physicalFileId;
+        var orderDto = CreateOrderDto(judgeId, orderRequestDto);
+
+        var judge = CreateActiveJudge(judgeId);
+        _mockJudgeService.Setup(s => s.GetJudge(judgeId))
+            .ReturnsAsync(judge);
+
+        var databaseUser = new UserDto
+        {
+            Id = _faker.Random.AlphaNumeric(24),
+            FirstName = _faker.Person.FirstName,
+            LastName = _faker.Person.LastName,
+            Email = _faker.Person.Email,
+            JudgeId = judgeId
+        };
+
+        _mockUserService.Setup(s => s.GetByJudgeIdAsync(judgeId))
+            .ReturnsAsync(databaseUser);
+
+        var job = CreateJob(PriorityFilter("PRO,CRTD,OTHR"));
+        await job.Execute(orderDto);
+
+        _mockLogger.Verify(
+            x => x.Log(
+                LogLevel.Information,
+                It.IsAny<EventId>(),
+                It.Is<It.IsAnyType>((o, t) => o.ToString().Contains($"Order for file {physicalFileId} does not match the NOTIFY_PRIORITY_TYPES notification filter - skipping email notification")),
+                It.IsAny<Exception>(),
+                It.IsAny<Func<It.IsAnyType, Exception, string>>()),
+            Times.Once);
+
+        _mockJudgeService.Verify(s => s.GetJudge(It.IsAny<int>()), Times.Once);
+        _mockUserService.Verify(s => s.GetByJudgeIdAsync(It.IsAny<int>()), Times.Once);
+        _mockEmailTemplateService.Verify(s => s.SendEmailTemplateAsync(
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<object>()), Times.Never);
+    }
+
+    private static OrderNotificationOptions PriorityFilter(string value) =>
+        new() { PriorityTypes = value };
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public async Task Execute_SendsEmail_ForNonPriorityOrder_WhenNoPriorityFilterIsConfigured(string value)
+    {
+        var judgeId = _faker.Random.Int(1, 1000);
+        var judgeEmail = _faker.Internet.Email();
+        var orderDto = CreateOrderDto(judgeId, CreateValidOrderRequestDto(priorityType: null));
+        SetupJudgeAndUser(judgeId, judgeEmail);
+
+        var job = CreateJob(value == null ? null : PriorityFilter(value));
+        await job.Execute(orderDto);
+
+        VerifyEmailSent(judgeEmail);
+    }
+
+    [Theory]
+    [InlineData("PRO")]
+    [InlineData("pro, CRTD")]
+    [InlineData("PRO,CRTD,OTHR")]
+    public async Task Execute_SendsEmail_WhenPriorityTypeIsInFilter(string filter)
+    {
+        var judgeId = _faker.Random.Int(1, 1000);
+        var judgeEmail = _faker.Internet.Email();
+        var orderDto = CreateOrderDto(judgeId, CreateValidOrderRequestDto(PriorityTypeDescriptor.PROTECTION_ORDER_TYPE));
+        SetupJudgeAndUser(judgeId, judgeEmail);
+
+        var job = CreateJob(PriorityFilter(filter));
+        await job.Execute(orderDto);
+
+        VerifyEmailSent(judgeEmail);
+    }
+
+    [Fact]
+    public async Task Execute_SkipsEmail_WhenPriorityTypeIsNotInFilter()
+    {
+        var judgeId = _faker.Random.Int(1, 1000);
+        var orderDto = CreateOrderDto(judgeId, CreateValidOrderRequestDto(PriorityTypeDescriptor.OTHER_ORDER_TYPE));
+        SetupJudgeAndUser(judgeId, _faker.Internet.Email());
+
+        var job = CreateJob(PriorityFilter("PRO"));
+        await job.Execute(orderDto);
+
+        VerifyEmailNotSent();
+    }
+
+    [Fact]
+    public async Task Execute_SkipsEmail_WhenPriorityFilterIsSetAndReferralIsNull()
+    {
+        var judgeId = _faker.Random.Int(1, 1000);
+        var orderRequestDto = CreateValidOrderRequestDto();
+        orderRequestDto.Referral = null;
+        var orderDto = CreateOrderDto(judgeId, orderRequestDto);
+        SetupJudgeAndUser(judgeId, _faker.Internet.Email());
+
+        var job = CreateJob(PriorityFilter("PRO"));
+        await job.Execute(orderDto);
+
+        VerifyEmailNotSent();
+    }
+
+    [Theory]
+    [InlineData("Order", "PSC", true)]
+    [InlineData("Order", "PFA", true)]
+    [InlineData("Order", "PSM", false)]
+    [InlineData("Order", "PFM", false)]
+    [InlineData("Desk Order", "PSM", true)]
+    [InlineData("Desk Order", "PFM", true)]
+    [InlineData("Desk Order", "PSC", false)]
+    [InlineData("Order,Desk Order", "PSC", true)]
+    [InlineData("Order,Desk Order", "PSM", true)]
+    [InlineData("Order", null, false)]
+    [InlineData("Order", "XYZ", false)]
+    public async Task Execute_AppliesOrderTypeFilter(string filter, string courtListTypeCd, bool expectEmail)
+    {
+        var judgeId = _faker.Random.Int(1, 1000);
+        var judgeEmail = _faker.Internet.Email();
+        var orderRequestDto = CreateValidOrderRequestDto();
+        orderRequestDto.Referral.CourtListTypeCd = courtListTypeCd;
+        var orderDto = CreateOrderDto(judgeId, orderRequestDto);
+        SetupJudgeAndUser(judgeId, judgeEmail);
+
+        var job = CreateJob(new() { OrderTypes = filter });
+        await job.Execute(orderDto);
+
+        VerifyEmail(expectEmail, judgeEmail);
+    }
+
+    [Theory]
+    [InlineData("F", "F", true)]
+    [InlineData("F", "C", false)]
+    [InlineData("F", "M", false)]
+    [InlineData("C", "C", true)]
+    [InlineData("C", "M", false)]
+    [InlineData("C", "L", false)]
+    [InlineData("F,C", "F", true)]
+    [InlineData("F,C", "C", true)]
+    [InlineData("F,C", "A", false)]
+    [InlineData("F", "INVALID", false)]
+    public async Task Execute_AppliesCourtClassFilter(string filter, string courtClassCd, bool expectEmail)
+    {
+        var judgeId = _faker.Random.Int(1, 1000);
+        var judgeEmail = _faker.Internet.Email();
+        var orderRequestDto = CreateValidOrderRequestDto();
+        orderRequestDto.CourtClassCd = courtClassCd;
+        var orderDto = CreateOrderDto(judgeId, orderRequestDto);
+        SetupJudgeAndUser(judgeId, judgeEmail);
+
+        var job = CreateJob(new() { CourtClasses = filter });
+        await job.Execute(orderDto);
+
+        VerifyEmail(expectEmail, judgeEmail);
+    }
+
+    [Theory]
+    [InlineData("PRO", "Order", "F", "PFA", "F", true)]
+    [InlineData("PRO", "Order", "F", "PSM", "F", false)]
+    [InlineData("PRO", "Order", "F", "PFA", "C", false)]
+    [InlineData("CRTD", "Order", "F", "PFA", "F", false)]
+    [InlineData("PRO", "Desk Order", "C", "PSM", "C", true)]
+    public async Task Execute_RequiresAllFiltersToMatch(
+        string priority, string orderType, string courtClass, string courtListTypeCd, string courtClassCd, bool expectEmail)
+    {
+        var judgeId = _faker.Random.Int(1, 1000);
+        var judgeEmail = _faker.Internet.Email();
+        var orderRequestDto = CreateValidOrderRequestDto(PriorityTypeDescriptor.PROTECTION_ORDER_TYPE);
+        orderRequestDto.Referral.CourtListTypeCd = courtListTypeCd;
+        orderRequestDto.CourtClassCd = courtClassCd;
+        var orderDto = CreateOrderDto(judgeId, orderRequestDto);
+        SetupJudgeAndUser(judgeId, judgeEmail);
+
+        var job = CreateJob(new()
+        {
+            PriorityTypes = priority,
+            OrderTypes = orderType,
+            CourtClasses = courtClass
+        });
+        await job.Execute(orderDto);
+
+        VerifyEmail(expectEmail, judgeEmail);
+    }
+
+    [Fact]
+    public async Task Execute_Skips_WhenFilterValueIsUnrecognized()
+    {
+        var judgeId = _faker.Random.Int(1, 1000);
+        var orderDto = CreateOrderDto(judgeId, CreateValidOrderRequestDto());
+        SetupJudgeAndUser(judgeId, _faker.Internet.Email());
+
+        var job = CreateJob(new() { CourtClasses = "Criminal" });
+        await job.Execute(orderDto);
+
+        VerifyEmailNotSent();
+    }
+
+    [Fact]
+    public async Task Execute_StillSendsAcknowledgement_WhenEmailIsSkippedByFilter()
+    {
+        var judgeId = _faker.Random.Int(1, 1000);
+        var orderDto = CreateOrderDto(judgeId, CreateValidOrderRequestDto(priorityType: null));
+        var databaseUser = SetupJudgeAndUser(judgeId, _faker.Internet.Email());
+
+        var job = CreateJob(PriorityFilter("PRO"));
+        await job.Execute(orderDto);
+
+        _mockNotificationService.Verify(s => s.NotifyUserWithAckAsync(
+            databaseUser.Id,
+            It.IsAny<NotificationDto<OrderReceivedNotificationPayload>>()), Times.Once);
+        VerifyEmailNotSent();
+    }
+
+    private void VerifyEmail(bool expectEmail, string judgeEmail)
+    {
+        if (expectEmail)
+        {
+            VerifyEmailSent(judgeEmail);
+        }
+        else
+        {
+            VerifyEmailNotSent();
+        }
+    }
+
+    private void VerifyEmailSent(string judgeEmail) =>
+        _mockEmailTemplateService.Verify(s => s.SendEmailTemplateAsync(
+            "Order Received",
+            judgeEmail,
+            It.IsAny<object>()), Times.Once);
+
+    private void VerifyEmailNotSent() =>
+        _mockEmailTemplateService.Verify(s => s.SendEmailTemplateAsync(
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<object>()), Times.Never);
+
+    [Fact]
     public async Task Execute_LogsWarning_WhenJudgeIdIsNull()
     {
         var orderRequestDto = CreateValidOrderRequestDto();
@@ -132,7 +408,7 @@ public class SendOrderNotificationJobTests
         var orderDto = CreateOrderDto(judgeId, orderRequestDto);
 
         _mockJudgeService.Setup(s => s.GetJudge(judgeId))
-            .ReturnsAsync((Scv.Api.Models.Person)null);
+            .ReturnsAsync((Scv.Models.Person)null);
 
         await _job.Execute(orderDto);
 
@@ -302,7 +578,6 @@ public class SendOrderNotificationJobTests
         var firstName = _faker.Name.FirstName();
         var lastName = _faker.Name.LastName();
         var courtFileNumber = _faker.Random.AlphaNumeric(10);
-        var styleOfCause = $"{_faker.Name.LastName()} vs {_faker.Name.LastName()}";
         var referralNotes = _faker.Lorem.Sentence();
         var referredBy = _faker.Name.FullName();
 
@@ -314,23 +589,25 @@ public class SendOrderNotificationJobTests
             {
                 SentToPartId = judgeId,
                 ReferralNotesTxt = referralNotes,
-                ReferredByName = referredBy
+                ReferredByName = referredBy,
+                PriorityType = PriorityTypeDescriptor.PROTECTION_ORDER_TYPE
             }
         };
 
         var orderDto = CreateOrderDto(judgeId, orderRequestDto);
 
-        var judge = new Scv.Api.Models.Person
+        var judge = new Scv.Models.Person
         {
             Id = judgeId,
             Names =
-            [
-                new PersonName
+        [
+            new PersonName
                 {
                     FirstName = firstName,
-                    LastName = lastName
+                    LastName = lastName,
+                    EffDate = DateTime.Today.AddDays(-1)
                 }
-            ]
+        ]
         };
 
         var databaseUser = new UserDto
@@ -374,7 +651,7 @@ public class SendOrderNotificationJobTests
         var orderRequestDto = CreateValidOrderRequestDto();
         var orderDto = CreateOrderDto(judgeId, orderRequestDto);
 
-        var judge = new Scv.Api.Models.Person
+        var judge = new Scv.Models.Person
         {
             Id = judgeId,
             Names = []
@@ -411,6 +688,73 @@ public class SendOrderNotificationJobTests
     }
 
     [Fact]
+    public async Task Execute_UsesEffectiveJudgeName_AndFormatsWithoutExtraSpaces()
+    {
+        var judgeId = _faker.Random.Int(1, 1000);
+        var judgeEmail = _faker.Internet.Email();
+        var orderRequestDto = CreateValidOrderRequestDto();
+        var orderDto = CreateOrderDto(judgeId, orderRequestDto);
+
+        var judge = new Scv.Models.Person
+        {
+            Id = judgeId,
+            Names =
+            [
+                new PersonName
+                {
+                    FirstName = "Expired",
+                    LastName = "Name",
+                    EffDate = DateTime.Today.AddDays(-10),
+                    ExpDate = DateTime.Today.AddDays(-1)
+                },
+                new PersonName
+                {
+                    FirstName = "",
+                    LastName = "Current",
+                    EffDate = DateTime.Today.AddDays(-2),
+                    ExpDate = null
+                }
+            ],
+            Statuses =
+            [
+                new PersonStatus
+                {
+                    StatusDescription = "Active",
+                    EffDate = DateTime.Now.AddMonths(-1)
+                }
+            ]
+        };
+
+        var databaseUser = new UserDto
+        {
+            Id = _faker.Random.AlphaNumeric(24),
+            Email = judgeEmail,
+            JudgeId = judgeId
+        };
+
+        _mockJudgeService.Setup(s => s.GetJudge(judgeId))
+            .ReturnsAsync(judge);
+
+        _mockUserService.Setup(s => s.GetByJudgeIdAsync(judgeId))
+            .ReturnsAsync(databaseUser);
+
+        object capturedEmailData = null;
+        _mockEmailTemplateService.Setup(s => s.SendEmailTemplateAsync(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<object>()))
+            .Callback<string, string, object>((template, email, data) => capturedEmailData = data)
+            .Returns(Task.CompletedTask);
+
+        await _job.Execute(orderDto);
+
+        Assert.NotNull(capturedEmailData);
+        var emailDataType = capturedEmailData.GetType();
+        Assert.Equal("Current", emailDataType.GetProperty("JudgeName").GetValue(capturedEmailData));
+        Assert.Equal("Current", emailDataType.GetProperty("LastName").GetValue(capturedEmailData));
+    }
+
+    [Fact]
     public async Task Execute_LogsError_AndThrows_WhenExceptionOccurs()
     {
         var judgeId = _faker.Random.Int(1, 1000);
@@ -442,7 +786,7 @@ public class SendOrderNotificationJobTests
         var orderDto = CreateOrderDto(judgeId, orderRequestDto);
 
         _mockJudgeService.Setup(s => s.GetJudge(judgeId))
-            .ReturnsAsync((Scv.Api.Models.Person)null);
+            .ReturnsAsync((Scv.Models.Person)null);
 
         await _job.Execute(orderDto);
 
@@ -500,7 +844,7 @@ public class SendOrderNotificationJobTests
             Times.Once);
     }
 
-    private OrderRequestDto CreateValidOrderRequestDto()
+    private OrderRequestDto CreateValidOrderRequestDto(string priorityType = PriorityTypeDescriptor.PROTECTION_ORDER_TYPE)
     {
         return new OrderRequestDto
         {
@@ -512,6 +856,7 @@ public class SendOrderNotificationJobTests
                 SentToPartId = _faker.Random.Double(),
                 ReferralNotesTxt = _faker.Lorem.Sentence(),
                 ReferredByName = _faker.Name.FullName(),
+                PriorityType = priorityType
             },
         };
     }
@@ -526,9 +871,9 @@ public class SendOrderNotificationJobTests
         };
     }
 
-    private Scv.Api.Models.Person CreateActiveJudge(int judgeId)
+    private Scv.Models.Person CreateActiveJudge(int judgeId)
     {
-        return new Scv.Api.Models.Person
+        return new Scv.Models.Person
         {
             Id = judgeId,
             Names =
@@ -536,7 +881,8 @@ public class SendOrderNotificationJobTests
                 new PersonName
                 {
                     FirstName = _faker.Name.FirstName(),
-                    LastName = _faker.Name.LastName()
+                    LastName = _faker.Name.LastName(),
+                    EffDate = DateTime.Today.AddDays(-1)
                 }
             ],
             Statuses =
@@ -550,9 +896,9 @@ public class SendOrderNotificationJobTests
         };
     }
 
-    private Scv.Api.Models.Person CreateInactiveJudge(int judgeId)
+    private Scv.Models.Person CreateInactiveJudge(int judgeId)
     {
-        return new Scv.Api.Models.Person
+        return new Scv.Models.Person
         {
             Id = judgeId,
             Names =
@@ -560,7 +906,8 @@ public class SendOrderNotificationJobTests
                 new PersonName
                 {
                     FirstName = _faker.Name.FirstName(),
-                    LastName = _faker.Name.LastName()
+                    LastName = _faker.Name.LastName(),
+                    EffDate = DateTime.Today.AddDays(-1)
                 }
             ],
             Statuses =

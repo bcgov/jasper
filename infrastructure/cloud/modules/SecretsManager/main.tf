@@ -226,7 +226,7 @@ resource "aws_secretsmanager_secret" "misc_secret" {
 resource "aws_secretsmanager_secret_version" "misc_secret_value" {
   secret_id = aws_secretsmanager_secret.misc_secret.id
   secret_string = jsonencode({
-    publicCorsDomain               = "",
+    publicCorsDomain                = "",
     dataProtectionKeyEncryptionKey  = "",
     webBaseHref                     = "",
     useSelfSignedSsl                = "",
@@ -273,9 +273,9 @@ resource "aws_secretsmanager_secret_version" "order_secret_value" {
   secret_id = aws_secretsmanager_secret.order_secret.id
   secret_string = jsonencode({
     orderMaxReassignmentNotifications = "",
-    orderMaxReminderNotifications    = "",
-    orderReassignmentThresholdDays   = "",
-    orderReminderThresholdDays       = "",
+    orderMaxReminderNotifications     = "",
+    orderReassignmentThresholdDays    = "",
+    orderReminderThresholdDays        = ""
   })
   lifecycle {
     ignore_changes = [secret_string]
@@ -408,15 +408,16 @@ resource "aws_secretsmanager_secret" "jobs_secret" {
 resource "aws_secretsmanager_secret_version" "jobs_secret_value" {
   secret_id = aws_secretsmanager_secret.jobs_secret.id
   secret_string = jsonencode({
-    syncAssignedCasesSchedule       = "",
-    syncDocumentCategoriesSchedule  = "",
-    retryCount                      = "",
-    orderSubmitJobRetryCount        = "",
-    orderSubmitRetryJobCronSchedule = "",
+    syncAssignedCasesSchedule          = "",
+    syncCourtLocationsSchedule         = "",
+    syncDocumentCategoriesSchedule     = "",
+    retryCount                         = "",
+    orderSubmitJobRetryCount           = "",
+    orderSubmitRetryJobCronSchedule    = "",
     cleanupSignalRMessagesCronSchedule = "",
-    orderSubmitRetryJobMaxRetries   = "",
-    jobFailureEmailRecipients0      = "",
-    jobFailureEmailSubject          = ""
+    orderSubmitRetryJobMaxRetries      = "",
+    jobFailureEmailRecipients0         = "",
+    jobFailureEmailSubject             = ""
   })
   lifecycle {
     ignore_changes = [secret_string]
@@ -448,11 +449,14 @@ resource "aws_secretsmanager_secret" "keycloak_td_secret" {
 resource "aws_secretsmanager_secret_version" "keycloak_td_secret_value" {
   secret_id = aws_secretsmanager_secret.keycloak_td_secret.id
   secret_string = jsonencode({
-    audience  = "",
-    authority = "",
-    client    = "",
-    secret    = "",
-    url       = ""
+    audience           = "",
+    authority          = "",
+    client             = "",
+    secret             = "",
+    scope              = "",
+    refreshSkewSeconds = 60,
+    clockSkewSeconds   = 0,
+    url                = ""
   })
   lifecycle {
     ignore_changes = [secret_string]
@@ -471,6 +475,49 @@ resource "aws_secretsmanager_secret_version" "smb_secret_value" {
     password = "",
     share    = "",
     username = ""
+  })
+  lifecycle {
+    ignore_changes = [secret_string]
+  }
+}
+
+locals {
+  mongo_tls_secret_name = var.existing_mongo_tls_secret_name != "" ? var.existing_mongo_tls_secret_name : "external/${var.app_name}-mongo-tls-${var.environment}"
+}
+
+data "aws_secretsmanager_secret" "existing_mongo_tls_secret" {
+  count = var.use_existing_mongo_tls_secret ? 1 : 0
+  name  = local.mongo_tls_secret_name
+}
+
+resource "aws_secretsmanager_secret" "mongo_tls_secret" {
+  count      = var.use_existing_mongo_tls_secret ? 0 : 1
+  name       = "external/${var.app_name}-mongo-tls-${var.environment}"
+  kms_key_id = var.kms_key_arn
+}
+
+resource "aws_secretsmanager_secret_version" "mongo_tls_secret_value" {
+  count     = var.use_existing_mongo_tls_secret ? 0 : 1
+  secret_id = aws_secretsmanager_secret.mongo_tls_secret[0].id
+  secret_string = jsonencode({
+    ca  = "",
+    pem = ""
+  })
+  lifecycle {
+    ignore_changes = [secret_string]
+  }
+}
+
+resource "aws_secretsmanager_secret" "court_locations_secret" {
+  name       = "external/${var.app_name}-court-locations-secret-${var.environment}"
+  kms_key_id = var.kms_key_arn
+}
+
+resource "aws_secretsmanager_secret_version" "court_locations_secret_value" {
+  secret_id = aws_secretsmanager_secret.court_locations_secret.id
+  secret_string = jsonencode({
+    attachmentName = "",
+    subject        = ""
   })
   lifecycle {
     ignore_changes = [secret_string]

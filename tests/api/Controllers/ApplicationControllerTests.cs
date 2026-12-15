@@ -1,12 +1,14 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using Bogus;
+using FluentValidation;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Moq;
 using Scv.Api.Controllers;
-using Scv.Api.Helpers.Exceptions;
-using Scv.Api.Models.Configuration;
+using Scv.Api.Models;
+using Scv.Api.Processors;
 using Scv.Api.Services;
+using Scv.Core.Exceptions;
 using Xunit;
 
 namespace tests.api.Controllers;
@@ -29,9 +31,14 @@ public class ApplicationControllerTests
         var configurationService = new Mock<IConfigurationService>();
         configurationService
             .Setup(x => x.GetConfigurationAsync())
-            .ReturnsAsync(new List<ConstantDto>());
+            .ReturnsAsync([]);
 
-        return new ApplicationController(configuration, configurationService.Object);
+        return new ApplicationController(
+            configuration,
+            configurationService.Object,
+            Mock.Of<IValidator<AppDocumentUploadRequest>>(),
+            Mock.Of<IFileUploadProcessor>(),
+            Mock.Of<IAppDocumentService>());
     }
 
     #region Unit Tests

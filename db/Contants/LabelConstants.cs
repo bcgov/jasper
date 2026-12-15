@@ -1,40 +1,40 @@
 ﻿namespace Scv.Db.Contants;
 
 /// <summary>
-/// Labels to help relate objects (e.g. binder) to a given context such as case detail, court-list, etc.
+/// Labels to help relate objects (e.g. binder, user artifacts) to a given context such as case detail, court-list, notes and annotations
 /// </summary>
 public static class LabelConstants
 {
-    /// <summary>
-    /// Id that uniquely identify a case.
-    /// </summary>
     public const string PHYSICAL_FILE_ID = "physicalFileId";
-    /// <summary>
-    /// Identifies the class of case (e.g. Youth, MVA, Enforcement, etc.).
-    /// </summary>
     public const string COURT_CLASS_CD = "courtClassCd";
-    /// <summary>
-    /// Id that uniquely identify the judge id in relation to Users collection.
-    /// </summary>
     public const string JUDGE_ID = "judgeId";
-    /// <summary>
-    /// Id used to identify a court appearance.
-    /// </summary>
     public const string APPEARANCE_ID = "appearanceId";
-    /// <summary>
-    /// Id used to identify a participant.
-    /// </summary>
     public const string PARTICIPANT_ID = "participantId";
-    /// <summary>
-    /// The prof sequence number of a case.
-    /// </summary>
     public const string PROF_SEQ_NUMBER = "profSeqNo";
-    /// <summary>
-    /// The court level code of a case.
-    /// </summary>
     public const string COURT_LEVEL_CD = "courtLevelCd";
-    /// <summary>
-    /// Indicates if the case is criminal.
-    /// </summary>
     public const string IS_CRIMINAL = "isCriminal";
+    public const string DOCUMENT_ID = "documentId";
+    public const string DIVISION = "division";
+    public const string IMAGE_ID = "imageId";
+    public const string ORDER_ID = "orderId";
+
+    public static readonly string[] AllKeys =
+    [
+        PHYSICAL_FILE_ID,
+        COURT_CLASS_CD,
+        JUDGE_ID,
+        APPEARANCE_ID,
+        PARTICIPANT_ID,
+        PROF_SEQ_NUMBER,
+        COURT_LEVEL_CD,
+        IS_CRIMINAL,
+        DOCUMENT_ID,
+        DIVISION,
+        IMAGE_ID,
+        ORDER_ID
+    ];
+
+    // Keys become Mongo field paths (Labels.<key>), so they must not be able to nest or start an operator.
+    public static bool IsValidKey(string key) =>
+        !string.IsNullOrWhiteSpace(key) && !key.Contains('.') && !key.StartsWith('$');
 }

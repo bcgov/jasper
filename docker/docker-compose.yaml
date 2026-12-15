@@ -31,6 +31,7 @@ services:
       - '8080:1339'
     volumes:
       - '${LOCAL_WORKSPACE_FOLDER-..}/web/src:/opt/app-root/src/src'
+      - '${LOCAL_WORKSPACE_FOLDER-..}/web/index.html:/opt/app-root/src/index.html'
       - '${LOCAL_WORKSPACE_FOLDER-..}/web/package.json:/opt/app-root/src/package.json'
     depends_on:
       - api
@@ -52,6 +53,10 @@ services:
       - AZURE__TENANT_ID=${AZURE_TENANT_ID}
       - CLAM_AV__HOST=${CLAM_AV_HOST}
       - CLAM_AV__PORT=${CLAM_AV_PORT}
+      - DARS__LogsheetUrl=${DARS_LOGSHEET_URL}
+      - DARS__Password=${DARS_PASSWORD}
+      - DARS__Url=${DARS_URL}
+      - DARS__Username=${DARS_USERNAME}
       - DatabaseConnectionString=${DatabaseConnectionString}
       - DataProtectionKeyEncryptionKey=${DataProtectionKeyEncryptionKey}
       - DEFAULT_QUICK_LINKS=${DEFAULT_QUICK_LINKS}
@@ -61,6 +66,7 @@ services:
       - FileServicesClient__Url=${FileServicesClientUrl}
       - FileServicesClient__Username=${FileServicesClientUsername}
       - JOBS__SYNC_ASSIGNED_CASES_SCHEDULE=${JOBS_SYNC_ASSIGNED_CASES_SCHEDULE}
+      - JOBS__SYNC_COURT_LOCATIONS_SCHEDULE=${JOBS_SYNC_COURT_LOCATIONS_SCHEDULE:-0 0 * * *}
       - JOBS__SYNC_DOCUMENT_CATEGORIES_SCHEDULE=${JOBS_SYNC_DOCUMENT_CATEGORIES_SCHEDULE}
       - KEY_DOCS_BINDER_REFRESH_HOURS=${KEY_DOCS_BINDER_REFRESH_HOURS}
       - Keycloak__Audience=${KeycloakAudience}
@@ -69,6 +75,8 @@ services:
       - Keycloak__PresReqConfId=${KeycloakPresReqConfId}
       - Keycloak__Secret=${KeycloakSecret}
       - Keycloak__VcIdpHint=${KeycloakVcIdpHint}
+      - COURT_LOCATIONS__ATTACHMENT_NAME=${COURT_LOCATIONS_ATTACHMENT_NAME:-Court Location Panels - JASPER Upload File.xlsx}
+      - COURT_LOCATIONS__SUBJECT=${COURT_LOCATIONS_SUBJECT:-TEST - Court Location Updates}
       - CsoKeycloak__Audience=${CsoKeycloakAudience}
       - CsoKeycloak__Authority=${CsoKeycloakAuthority}
       - CsoKeycloak__ClientId=${CsoKeycloakClient}
@@ -77,11 +85,11 @@ services:
       - CsoClientKeycloak__Audience=${CsoClientKeycloakAudience}
       - CsoClientKeycloak__Authority=${CsoClientKeycloakAuthority:-https://common-sso.justice.gov.bc.ca/auth/realms/Judiciary}
       - CsoClientKeycloak__Audience=${CsoClientKeycloakAudience:-CSO}
-      - CsoClientKeycloak__ClientId=${CsoClientKeycloakClientId:-JASPER-CSO-Mock}
+      - CsoClientKeycloak__ClientId=${CsoClientKeycloakClientId:-JASPER-CSO-Dev}
       - CsoClientKeycloak__ServiceAccountSecret=${CsoClientKeycloakSecret:-}
       - CsoClientKeycloak__RefreshSkewSeconds=${CsoClientKeycloakRefreshSkewSeconds:-60}
-      - CSO__BaseUrl=${BaseUrl:-http://localhost:5000/api}
-      - CSO__ActionUri=${ActionUri:-/MockOrders/action}
+      - CSO__BaseUrl=${CsoBaseUrl:-http://localhost:5000/api}
+      - CSO__ActionUri=${CsoActionUri:-/MockOrders/action}
       - LocationServicesClient__Password=${LocationServicesClientPassword}
       - LocationServicesClient__Url=${LocationServicesClientUrl}
       - LocationServicesClient__Username=${LocationServicesClientUsername}
@@ -99,6 +107,10 @@ services:
       - MONGODB_PORT=${MONGODB_PORT}
       - MONGODB_SERVER=${MONGODB_SERVER}
       - MONGODB_USER=${MONGODB_USER}
+      - MONGODB_USE_TLS_PEM=${MONGODB_USE_TLS_PEM:-false}
+      - NOTIFY_COURT_CLASSES=${NOTIFY_COURT_CLASSES:-}
+      - NOTIFY_ORDER_TYPES=${NOTIFY_ORDER_TYPES:-}
+      - NOTIFY_PRIORITY_TYPES=${NOTIFY_PRIORITY_TYPES:-}
       - NUGET_PACKAGES=/root/.nuget/packages
       - NUTRIENT_BE_LICENSE_KEY=${NUTRIENT_BE_LICENSE_KEY}
       - NUTRIENT_FE_LICENSE_KEY=${NUTRIENT_FE_LICENSE_KEY}
@@ -111,10 +123,6 @@ services:
       - PCSS__Password=${PCSS_PASSWORD}
       - PCSS__Url=${PCSS_URL}
       - PCSS__Username=${PCSS_USERNAME}
-      - DARS__Password=${DARS_PASSWORD}
-      - DARS__Url=${DARS_URL}
-      - DARS__Username=${DARS_USERNAME}
-      - DARS__LogsheetUrl=${DARS_LOGSHEET_URL}
       - Request__AgencyIdentifierId=${RequestAgencyIdentifierId}
       - Request__ApplicationCd=${RequestApplicationCd}
       - Request__GetUserLoginDefaultAgencyId=${RequestGetUserLoginDefaultAgencyId}
@@ -127,6 +135,8 @@ services:
       - SplunkCollectorUrl=${SplunkCollectorUrl}
       - SplunkToken=${SplunkToken}
       - SUPPORT_ACCOUNT=${SUPPORT_ACCOUNT}
+      - TD__Url=${TD_URL}
+      - TDKeycloak__ServiceAccountSecret=${TDKeycloakServiceSecret}
       - UserServicesClient__Password=${UserServicesClientPassword}
       - UserServicesClient__Url=${UserServicesClientUrl}
       - UserServicesClient__Username=${UserServicesClientUsername}
@@ -141,6 +151,9 @@ services:
       - ${LOCAL_WORKSPACE_FOLDER-..}/pcss-client/:/opt/app-root/src/pcss-client
       - ${LOCAL_WORKSPACE_FOLDER-..}/dars-client/:/opt/app-root/src/dars-client
       - ${LOCAL_WORKSPACE_FOLDER-..}/cso-client/:/opt/app-root/src/cso-client
+      - ${LOCAL_WORKSPACE_FOLDER-..}/transitory-documents-client/:/opt/app-root/src/transitory-documents-client
+      - ${LOCAL_WORKSPACE_FOLDER-..}/models/:/opt/app-root/src/models
+      - ${LOCAL_WORKSPACE_FOLDER-..}/core/:/opt/app-root/src/core
       - api-dev-bin:/opt/app-root/src/api/bin
       - api-dev-obj:/opt/app-root/src/api/obj
       - nuget-packages:/root/.nuget/packages
@@ -209,6 +222,9 @@ services:
       - MONGODB_PORT=${MONGODB_PORT}
       - MONGODB_SERVER=${MONGODB_SERVER}
       - MONGODB_USER=${MONGODB_USER}
+      - NOTIFY_COURT_CLASSES=${NOTIFY_COURT_CLASSES:-}
+      - NOTIFY_ORDER_TYPES=${NOTIFY_ORDER_TYPES:-}
+      - NOTIFY_PRIORITY_TYPES=${NOTIFY_PRIORITY_TYPES:-}
       - PCSS__JudgeHomeLocationId=${PCSS_JUDGE_HOME_LOCATION_ID}
       - PCSS__JudgeId=${PCSS_JUDGE_ID}
       - PCSS__Password=${PCSS_PASSWORD}
@@ -237,7 +253,7 @@ services:
       - CORS_DOMAIN=${CORS_DOMAIN}
 
     ports:
-      - 5001:5000
+      - 5002:5000
     volumes:
       - ${LOCAL_WORKSPACE_FOLDER-..}/api/:/opt/app-root/src/api
       - ${LOCAL_WORKSPACE_FOLDER-..}/db/:/opt/app-root/src/db
@@ -258,6 +274,41 @@ services:
         echo Waiting for the database service to start up ...;
         dotnet watch run --project /opt/app-root/src/api/api.csproj --urls='http://+:5000';"
 
+  transitory-documents-api:
+    image: '${COMPOSE_PROJECT_NAME}-transitory-documents-api'
+    environment:
+      - ASPNETCORE_URLS=${ASPNETCORE_TD_URLS}
+      - AuthorizerKey=${AuthorizerKey}
+      - DataProtectionKeyEncryptionKey=${DataProtectionKeyEncryptionKey}
+      - Keycloak__Audience=${TDKeycloakAudience}
+      - Keycloak__Authority=${TDKeycloakAuthority}
+      - Keycloak__ClientId=${TDKeycloakClient}
+      - Keycloak__ServiceAccountSecret=${TdKeycloakSecret}
+      - SplunkCollectorId=${SplunkCollectorId}
+      - SplunkCollectorUrl=${SplunkCollectorUrl}
+      - SplunkToken=${SplunkToken}
+      - SharedDrive__SmbServer=${SMB_HOST}
+      - SharedDrive__SmbShareName=${SMB_SHARE}
+      - SharedDrive__BasePath=${SMB_BASE}
+      - SharedDrive__SmbUsername=${SMB_USER}
+      - SharedDrive__SmbPassword=${SMB_PASS}
+      - CORS_DOMAIN='http://localhost:8080'
+
+    ports:
+      - 5001:5001
+    volumes:
+      - ${LOCAL_WORKSPACE_FOLDER-..}/transitory-documents-api/:/opt/app-root/src/transitory-documents-api
+      - ${LOCAL_WORKSPACE_FOLDER-..}/models/:/opt/app-root/src/models
+      - ${LOCAL_WORKSPACE_FOLDER-..}/core/:/opt/app-root/src/core
+      - ${LOCAL_WORKSPACE_FOLDER-..}/jc-interface-client/:/opt/app-root/src/jc-interface-client
+      - transitory-documents-api-dev-bin:/opt/app-root/src/transitory-documents-api/bin
+      - transitory-documents-api-dev-obj:/opt/app-root/src/transitory-documents-api/obj
+      - smb-storage:/mnt/smb:ro
+
+    command: >
+      /bin/bash -c "
+        dotnet watch run --project /opt/app-root/src/transitory-documents-api/transitory-documents-api.csproj --urls='http://+:5001';"
+
   db-pg:
     image: centos/postgresql-12-centos8
     environment:
@@ -272,13 +323,70 @@ services:
 
   db-mongo:
     image: mongo:latest
+    command: >
+      bash -c "
+        if [ ! -f /data/configdb/keyfile ]; then
+          openssl rand -base64 756 > /data/configdb/keyfile;
+          chmod 400 /data/configdb/keyfile;
+          chown 999:999 /data/configdb/keyfile;
+        fi;
+        exec /usr/local/bin/docker-entrypoint.sh mongod --replSet rs0 --bind_ip_all --keyFile /data/configdb/keyfile
+      "
     ports:
       - 27017:27017
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGODB_USER}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGODB_PASSWORD}
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          "mongosh --host localhost --quiet -u ${MONGODB_USER} -p ${MONGODB_PASSWORD} --authenticationDatabase admin --eval 'db.runCommand({ ping: 1 }).ok' | grep 1 > /dev/null",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
     volumes:
-      - ${LOCAL_WORKSPACE_FOLDER-.}/tmp-mongo:/tmp-mongo
+      - ${LOCAL_WORKSPACE_FOLDER-.}/tmp-mongo:/data/db
+      - mongo-keyfile:/data/configdb
+
+  db-mongo-init:
+    image: mongo:latest
+    depends_on:
+      db-mongo:
+        condition: service_healthy
+    restart: 'no'
+    environment:
+      MONGODB_USER: ${MONGODB_USER}
+      MONGODB_PASSWORD: ${MONGODB_PASSWORD}
+      MONGODB_RS_HOST: ${MONGODB_RS_HOST:-db-mongo:27017}
+    entrypoint: >
+      bash -c '
+        set -eu;
+
+        until mongosh --host db-mongo:27017 -u "$${MONGODB_USER}" -p "$${MONGODB_PASSWORD}" --authenticationDatabase admin --quiet --eval "db.adminCommand({ ping: 1 }).ok" | grep 1 > /dev/null 2>&1;
+        do
+          sleep 2;
+        done;
+
+        mongosh --host db-mongo:27017 -u "$${MONGODB_USER}" -p "$${MONGODB_PASSWORD}" --authenticationDatabase admin --eval "
+          try {
+            var status = rs.status();
+            if (status.ok === 1) {
+              print(\"Replica set already initialized.\");
+            }
+          } catch (e) {
+            rs.initiate({
+              _id: \"rs0\",
+              members: [
+                { _id: 0, host: \"$${MONGODB_RS_HOST}\" }
+              ]
+            });
+            print(\"Replica set initialized.\");
+          }
+        "
+      '
 
   clamav:
     image: clamav/clamav@sha256:c6eb128c7bd57bb0c533491198753a2130b471c517605ad8d289174a56c450a8 # v1.5.2
@@ -296,3 +404,7 @@ volumes:
   api2-dev-obj:
   nuget-packages:
   clamav-db:
+  transitory-documents-api-dev-bin:
+  transitory-documents-api-dev-obj:
+  mongo-keyfile:
+  smb-storage:

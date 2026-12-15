@@ -1,14 +1,12 @@
-﻿using System;
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
-using Scv.Api.Documents;
 using Scv.Api.Infrastructure.Authorization;
-using Scv.Api.Models;
 using Scv.Api.Services;
+using Scv.Models;
 
 namespace Scv.Api.Controllers;
 
@@ -64,6 +62,28 @@ public class BindersController(IBinderService binderService) : ControllerBase
         }
 
         return NoContent();
+    }
+
+    [HttpPost]
+    [Route("bundle/view")]
+    public async Task<IActionResult> ViewDocumentBundlePost([FromBody] List<Dictionary<string, string>> request, [FromQuery] Dictionary<string, List<string>> filters = null)
+    {
+        if (request == null || request.Count == 0)
+        {
+            return BadRequest("Invalid request.");
+        }
+
+        var result = await _binderService.ViewDocumentBundle(request, filters);
+        if (!result.Succeeded)
+        {
+            return BadRequest(new { error = result.Errors });
+        }
+        else if (result.Payload.Binders.Count == 0)
+        {
+            return NotFound();
+        }
+
+        return Ok(result);
     }
 
     [HttpPost]

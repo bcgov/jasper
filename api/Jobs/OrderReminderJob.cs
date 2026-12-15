@@ -7,11 +7,14 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using PCSSCommon.Models;
-using Scv.Api.Helpers;
 using Scv.Api.Infrastructure.Options;
 using Scv.Api.Services;
+using Scv.Core.Helpers;
+using Scv.Core.Helpers.Extensions;
 using Scv.Db.Models;
 using Scv.Db.Repositories;
+using Scv.Models;
+using Scv.Models.Order;
 
 namespace Scv.Api.Jobs;
 
@@ -55,21 +58,34 @@ public class OrderReminderJob(
         var reassignmentThresholdDays = int.TryParse(Configuration.GetNonEmptyValue("ORDER_REASSIGNMENT_THRESHOLD_DAYS"), out var reassignDays)
             ? reassignDays : 10;
         var maxReminderNotifications = int.TryParse(Configuration.GetNonEmptyValue("ORDER_MAX_REMINDER_NOTIFICATIONS"), out var maxReminders)
-            ? maxReminders : 1;
+            ? maxReminders : 2;
         var maxReassignmentNotifications = int.TryParse(Configuration.GetNonEmptyValue("ORDER_MAX_REASSIGNMENT_NOTIFICATIONS"), out var maxReassignments)
             ? maxReassignments : 1;
 
-        var reminderFromNow = DateTime.UtcNow.AddDays(-reminderThresholdDays);
-        var reassignmentFromNow = DateTime.UtcNow.AddDays(-reassignmentThresholdDays);
+        var today = BcTimeZone.Now.Date;
+        var firstReminderCutoff = today.AddDays(-reminderThresholdDays);
+        var secondReminderCutoff = today.AddDays(-(reassignmentThresholdDays - 1));
+        var reassignmentCutoff = today.AddDays(-reassignmentThresholdDays);
 
         var ordersNeedingReminder = unresolvedOrders
-            .Where(o => o.Ent_Dtm <= reminderFromNow &&
-                       o.Ent_Dtm > reassignmentFromNow &&
-                       o.ReminderNotificationsSent < maxReminderNotifications)
+            .Where(o =>
+                o.ReminderNotificationsSent < maxReminderNotifications &&
+                (
+                    // 1st reminder: no reminders sent
+                    (o.Ent_Dtm.Date <= firstReminderCutoff &&
+                     o.Ent_Dtm.Date > secondReminderCutoff &&
+                     o.ReminderNotificationsSent == 0)
+                    ||
+                    // 2nd reminder: a day before reassignment, only 1 reminder sent so far.
+                    (o.Ent_Dtm.Date <= secondReminderCutoff &&
+                     o.Ent_Dtm.Date > reassignmentCutoff &&
+                     o.ReminderNotificationsSent == 1)
+                ))
             .ToList();
+
         var ordersNeedingReassignment = unresolvedOrders
-            .Where(o => o.Ent_Dtm <= reassignmentFromNow &&
-                       o.ReassignmentNotificationsSent < maxReassignmentNotifications)
+            .Where(o => o.Ent_Dtm.Date <= reassignmentCutoff &&
+                        o.ReassignmentNotificationsSent < maxReassignmentNotifications)
             .ToList();
 
         Logger.LogInformation(
@@ -101,7 +117,7 @@ public class OrderReminderJob(
             var emailData = CreateEmailData(order, GetJudgeName(judge), supportAccount);
 
             await _emailTemplateService.SendEmailTemplateAsync(
-                "Order Reminder",
+                EmailTemplate.ORDER_REMINDER,
                 user.Email,
                 emailData);
 
@@ -136,12 +152,17 @@ public class OrderReminderJob(
             if (order.JudgeId != raj.PersonId)
             {
                 order.JudgeId = raj.PersonId;
+
+                // Store the original recipient info before reassigning
+                order.OriginalSentToName = order.OrderRequest.Referral.SentToName;
+                order.OriginalSentToPartId = order.OrderRequest.Referral.SentToPartId;
+
                 order.OrderRequest.Referral.SentToPartId = raj.ParticipantId;
                 order.OrderRequest.Referral.SentToName = GetRajName(raj);
                 await _orderRepo.UpdateAsync(order);
 
                 Logger.LogInformation("Order {OrderId} reassigned from judge {JudgeId} to RAJ {RajId}",
-                    order.Id, judge.UserId, raj.PersonId);
+                    order.Id, judge.Id, raj.PersonId);
             }
             else
             {
@@ -158,11 +179,11 @@ public class OrderReminderJob(
         }
     }
 
-    private async Task<PersonSearchItem> GetRAJForJudge(Models.Person judge)
+    private async Task<PersonSearchItem> GetRAJForJudge(Person judge)
     {
         if (!judge.HomeLocationId.HasValue)
         {
-            Logger.LogWarning("Judge {JudgeId} has no HomeLocationId set", judge.UserId);
+            Logger.LogWarning("Judge {JudgeId} has no HomeLocationId set", judge.Id);
             return null;
         }
 
@@ -175,7 +196,7 @@ public class OrderReminderJob(
 
     private async Task SendReassignmentNotifications(Order order, PersonSearchItem raj)
     {
-        var rajUser = await _userService.GetByJudgeIdAsync(raj.UserId);
+        var rajUser = await _userService.GetByJudgeIdAsync(raj.PersonId);
         if (rajUser == null || string.IsNullOrWhiteSpace(rajUser.Email)) return;
 
         var supportAccount = Configuration.GetNonEmptyValue("SUPPORT_ACCOUNT");
@@ -184,7 +205,7 @@ public class OrderReminderJob(
         Logger.LogInformation("Order reassignment email prepared for order {OrderId}", order.Id);
 
         await _emailTemplateService.SendEmailTemplateAsync(
-            "Order Reassignment",
+            EmailTemplate.ORDER_REASSIGNMENT,
             rajUser.Email,
             emailData);
 
@@ -192,10 +213,10 @@ public class OrderReminderJob(
         await _orderRepo.UpdateAsync(order);
 
         Logger.LogInformation("Reassignment notification sent to RAJ {RajId} for order {OrderId} (count: {Count})",
-            raj.UserId, order.Id, order.ReassignmentNotificationsSent);
+            raj.PersonId, order.Id, order.ReassignmentNotificationsSent);
     }
 
-    private async Task<(Models.Person judge, Models.AccessControlManagement.UserDto user)> GetJudgeAndUserAsync(Order order)
+    private async Task<(Person judge, Scv.Models.AccessControlManagement.UserDto user)> GetJudgeAndUserAsync(Order order)
     {
         var judgeId = order.JudgeId;
         if (judgeId <= 0)
@@ -227,11 +248,12 @@ public class OrderReminderJob(
         CaseFileNumber = order.OrderRequest?.CourtFileNo,
         DateReceived = order.Ent_Dtm.ToString("MMMM dd, yyyy"),
         LocationName = order.OrderRequest?.CourtLocationDesc,
-        Priority = order.OrderRequest?.Referral?.PriorityType,
+        IsPriority = PriorityTypeDescriptor.IsPriority(order.OrderRequest?.Referral?.PriorityType),
+        PriorityTypeDesc = PriorityTypeDescriptor.Describe(order.OrderRequest?.Referral?.PriorityType),
         SupportAccount = supportAccount
     };
 
-    private static string GetJudgeName(Models.Person judge)
+    private static string GetJudgeName(Person judge)
     {
         var latestName = judge.Names?.FirstOrDefault();
         if (latestName == null)

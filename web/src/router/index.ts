@@ -1,4 +1,5 @@
 import { useCommonStore } from '@/stores';
+import { PERMISSIONS } from '@/constants/permissions';
 import { callTrackPageView } from '@/utils/snowplowUtils';
 import { initializeSessionSettings, isPositiveInteger } from '@/utils/utils';
 import {
@@ -23,6 +24,14 @@ function authGuard(to: RouteLocationNormalizedGeneric) {
 
   if (to.name === 'RequestAccess') {
     return { path: '/' };
+  }
+
+  const requiredPermission = to.meta?.requiredPermission as string | undefined;
+  if (
+    requiredPermission &&
+    !commonStore.userInfo?.permissions?.includes(requiredPermission)
+  ) {
+    return { path: '/court-list' };
   }
 
   return true;
@@ -73,6 +82,21 @@ const routes: RouteRecordRaw[] = [
       import('@/components/courtfilesearch/CourtFileSearchView.vue'),
   },
   {
+    path: '/transitory-documents/location/:locationId/room/:roomCd/date/:date',
+    name: 'TransitoryDocuments',
+    component: () =>
+      import('@/components/courtlist/TransitoryDocumentsPage.vue'),
+    props: (route) => ({
+      locationId: route.params.locationId,
+      roomCd: route.params.roomCd,
+      date: route.params.date,
+      location: route.query.location ?? '',
+    }),
+    meta: {
+      requiredPermission: PERMISSIONS.LIST_TRANSITORY_DOCUMENTS,
+    },
+  },
+  {
     path: '/file-viewer',
     name: 'NutrientContainer',
     component: () => import('@/components/documents/NutrientContainer.vue'),
@@ -85,6 +109,11 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/orders',
     name: 'Orders',
+    component: () => import('@/components/orders/Orders.vue'),
+  },
+  {
+    path: '/desk-orders',
+    name: 'DeskOrders',
     component: () => import('@/components/orders/Orders.vue'),
   },
 ];

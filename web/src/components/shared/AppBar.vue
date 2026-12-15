@@ -11,32 +11,39 @@
         />
       </router-link>
     </v-app-bar-title>
-    <v-tabs align-tabs="start" v-model="selectedTab">
+    <v-tabs align-tabs="start" v-model="selectedTab" text-color="#000">
       <v-tab value="dashboard" to="/dashboard">Dashboard</v-tab>
       <v-tab value="court-list" to="/court-list">Court list</v-tab>
-      <v-tab value="court-file-search" to="/court-file-search"
-        >Court file search</v-tab
-      >
+      <v-tab value="court-file-search" to="/court-file-search">
+        Court file search
+      </v-tab>
       <v-btn
         class="v-tab underline-on-hover"
         value="dars"
         @click="darsStore.openModal()"
+        :rounded="false"
         >DARS</v-btn
       >
-      <v-tab value="orders" to="/orders" v-if="showOrders">
-        <v-badge
-          data-testid="order-badge"
-          v-if="pendingOrdersCount > 0"
-          :content="pendingOrdersCount"
-          :class="{ 'badge-pulse': badgePulseActive }"
-          color="error"
-          offset-x="-10"
-          offset-y="-10"
-        >
-          For Signing
-        </v-badge>
-        <template v-else>For Signing</template>
-      </v-tab>
+      <OrdersTab
+        data-testid="orders-tab"
+        v-if="showOrders"
+        value="orders"
+        title="For Signing"
+        label="orders"
+        :priority-count="priorityPendingOrdersCount"
+        :regular-count="regularPendingOrdersCount"
+        :pulse-active="badgePulseActive"
+      />
+      <OrdersTab
+        data-testid="desk-orders-tab"
+        v-if="showOrders"
+        value="desk-orders"
+        title="Applications"
+        label="desk orders"
+        :priority-count="priorityPendingDeskOrdersCount"
+        :regular-count="regularPendingDeskOrdersCount"
+        :pulse-active="badgePulseActive"
+      />
       <v-spacer></v-spacer>
       <div class="d-flex align-center">
         <JudgeSelector
@@ -73,6 +80,9 @@
 
 <script setup lang="ts">
   import logo from '@/assets/jasper-logo.svg?url';
+  import { useOrderBadgePulse } from '@/composables/useOrderBadgePulse.js';
+  import { isDeskOrder, useOrderCounts } from '@/composables/useOrderCounts';
+  import { PERMISSIONS } from '@/constants/permissions';
   import { JudgeService, OrderService } from '@/services';
   import { NotificationsService } from '@/signalr/notifications';
   import { useCommonStore } from '@/stores';
@@ -80,10 +90,10 @@
   import { useNotificationsStore } from '@/stores/NotificationsStore';
   import { useOrdersStore } from '@/stores/OrdersStore';
   import { PersonSearchItem } from '@/types';
-  import { OrderReviewStatus, RolesEnum } from '@/types/common';
   import { mdiAccountCircle } from '@mdi/js';
-  import { computed, inject, nextTick, onMounted, ref, watch } from 'vue';
+  import { computed, inject, onMounted, ref, watch } from 'vue';
   import { useRoute } from 'vue-router';
+  import OrdersTab from '../orders/OrdersTab.vue';
   import JudgeSelector from './JudgeSelector.vue';
 
   const emit = defineEmits<(e: 'open-profile') => void>();
@@ -101,8 +111,6 @@
   );
   const judgeService = inject<JudgeService>('judgeService');
   const judges = ref<PersonSearchItem[]>([]);
-  // Only users with Admin role can see Orders tab for now.
-  const requiredOrderRoles = [RolesEnum.Admin] as const;
 
   if (!judgeService || !orderService || !notificationsService) {
     throw new Error('Service is not available!');
@@ -139,13 +147,13 @@
 
   const showOrders = computed(
     () =>
-      requiredOrderRoles.every((requiredRole) =>
-        commonStore.userInfo?.roles?.includes(requiredRole)
+      commonStore.userInfo?.permissions?.includes(
+        PERMISSIONS.VIEW_ORDERS_DASHBOARD
       ) ?? false
   );
 
   const canInitializeNotifications = computed(
-    () => !commonStore.isInitializing && !!commonStore.userInfo
+    () => commonStore.isInitialized && !!commonStore.userInfo
   );
 
   const canInitializeOrderFeatures = computed(
@@ -182,49 +190,40 @@
     () =>
       (selectedTab.value === 'dashboard' ||
         selectedTab.value === 'court-list' ||
-        selectedTab.value === 'orders') &&
+        selectedTab.value === 'orders' ||
+        selectedTab.value === 'desk-orders') &&
       judges.value &&
       judges.value.length > 0
   );
 
-  const pendingOrdersCount = computed(
-    () =>
-      ordersStore.orders.filter((o) => o.status === OrderReviewStatus.Pending)
-        .length
+  // Pending order counts, split by desk vs. non-desk and priority vs. regular.
+  const orderCounts = useOrderCounts(
+    () => ordersStore.orders,
+    (o) => !isDeskOrder(o)
   );
+  const deskOrderCounts = useOrderCounts(() => ordersStore.orders, isDeskOrder);
 
-  const badgePulseActive = ref(false);
+  // Names retained for backward compatibility with existing tests/templates.
+  const priorityPendingOrdersCount = orderCounts.priority;
+  const regularPendingOrdersCount = orderCounts.regular;
+  const priorityPendingDeskOrdersCount = deskOrderCounts.priority;
+  const regularPendingDeskOrdersCount = deskOrderCounts.regular;
 
-  const triggerBadgePulse = async () => {
-    if (pendingOrdersCount.value === 0) {
-      return;
-    }
-
-    badgePulseActive.value = false;
-    await nextTick();
-    badgePulseActive.value = true;
-    globalThis.setTimeout(() => {
-      badgePulseActive.value = false;
-    }, 1200);
-  };
-
-  watch(
-    () => ordersStore.lastFetched,
-    () => {
-      void triggerBadgePulse();
-    }
+  const { active: badgePulseActive } = useOrderBadgePulse(
+    [orderCounts, deskOrderCounts],
+    [() => ordersStore.lastFetched]
   );
-
-  watch(pendingOrdersCount, (newCount, oldCount) => {
-    if (newCount === oldCount || newCount === 0) {
-      return;
-    }
-
-    void triggerBadgePulse();
-  });
 </script>
 
 <style scoped>
+  :deep(.v-tab) {
+    color: #000 !important;
+  }
+
+  :deep(.v-tab--selected) {
+    color: #000 !important;
+  }
+
   .logo {
     transition:
       transform 0.3s ease,
@@ -244,21 +243,5 @@
   .release-notes-emphasis {
     text-decoration: underline;
     text-underline-offset: 2px;
-  }
-
-  .badge-pulse :deep(.v-badge__badge) {
-    animation: badge-pop 0.35s ease-out;
-  }
-
-  @keyframes badge-pop {
-    0% {
-      transform: scale(1);
-    }
-    45% {
-      transform: scale(1.2);
-    }
-    100% {
-      transform: scale(1);
-    }
   }
 </style>

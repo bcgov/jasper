@@ -1,7 +1,7 @@
 <template>
   <v-skeleton-loader
-    v-if="ordersStore.isLoading"
-    :loading="ordersStore.isLoading"
+    v-if="isInitialLoading"
+    :loading="isInitialLoading"
     type="table"
   ></v-skeleton-loader>
   <div class="my-4 mx-2" v-else>
@@ -15,7 +15,7 @@
       <v-expansion-panel>
         <v-expansion-panel-title class="px-3">
           <h5 class="m-0">
-            For signing
+            {{ isDeskOrdersView ? 'Applications' : 'For signing' }}
             {{ pendingOrders.length > 0 ? `(${pendingOrders.length})` : '' }}
           </h5>
         </v-expansion-panel-title>
@@ -26,11 +26,15 @@
             :viewOrderDetails="viewOrderDetails"
             :columns="[
               'packageId',
+              'priorityTypeDesc',
               'receivedDate',
               'division',
               'fileNumber',
               'styleOfCause',
+              'referralNotes',
             ]"
+            highlight-aged-orders
+            :max-height="600"
           />
         </v-expansion-panel-text>
       </v-expansion-panel>
@@ -42,16 +46,18 @@
           <OrdersDataTable
             :data="completedOrders"
             :viewCaseDetails="viewCaseDetails"
-            :viewOrderDetails="viewOrderDetails"
             :columns="[
               'packageId',
+              'priorityTypeDesc',
               'receivedDate',
               'processedDate',
               'division',
               'fileNumber',
               'styleOfCause',
+              'referralNotes',
             ]"
             :sortBy="[{ key: 'processedDate', order: 'desc' }]"
+            :max-height="400"
           />
         </v-expansion-panel-text>
       </v-expansion-panel>
@@ -59,7 +65,8 @@
   </div>
 </template>
 <script lang="ts" setup>
-  import shared from '@/components/shared';
+  import { useAutoRefresh } from '@/composables/useAutoRefresh';
+  import { isDeskOrder, isPendingOrder } from '@/composables/useOrderCounts';
   import { OrderService } from '@/services';
   import {
     useCommonStore,
@@ -67,15 +74,34 @@
     useOrdersStore,
   } from '@/stores';
   import { Order } from '@/types';
-  import { KeyValueInfo, OrderReviewStatus } from '@/types/common';
-  import { DocumentData } from '@/types/shared';
+  import { KeyValueInfo } from '@/types/common';
+  import { viewOrderDetails } from '@/utils/orderDetails';
   import { getCourtClassLabel, isCourtClassLabelCriminal } from '@/utils/utils';
+  import { DateTime } from 'luxon';
   import { computed, inject, onMounted } from 'vue';
+  import { useRoute } from 'vue-router';
 
   const ordersStore = useOrdersStore();
   const courtFileSearchStore = useCourtFileSearchStore();
   const commonStore = useCommonStore();
   const orderService = inject<OrderService>('orderService');
+  const route = useRoute();
+
+  // When the route is /desk-orders show desk orders only; otherwise show non-desk orders.
+  const isDeskOrdersView = computed(() => route.name === 'DeskOrders');
+
+  const filteredOrders = computed(() =>
+    (ordersStore?.orders ?? []).filter((order) =>
+      isDeskOrdersView.value ? isDeskOrder(order) : !isDeskOrder(order)
+    )
+  );
+
+  const isInitialLoading = computed(
+    () => ordersStore.isLoading && !ordersStore.lastFetched
+  );
+
+  // Only show completed orders that were received within the last 30 days.
+  const COMPLETED_ORDERS_CUTOFF_DAYS = 30;
 
   if (!orderService) {
     throw new Error('Service is not available!');
@@ -84,24 +110,34 @@
   // Create a reactive reference to judgeId for the orders store
   const judgeId = computed(() => commonStore.userInfo?.judgeId ?? null);
 
+  const { setupAutoRefresh } = useAutoRefresh(
+    () => !!judgeId.value,
+    async () => {
+      await ordersStore.fetchOrders(orderService);
+    },
+    () => ordersStore.isLoading
+  );
+
   onMounted(async () => {
     // Initialize orders store with reactive judgeId source
     ordersStore.initialize(orderService, judgeId);
+    setupAutoRefresh();
   });
 
-  const pendingOrders = computed(
-    () =>
-      ordersStore?.orders?.filter(
-        (order) => order.status === OrderReviewStatus.Pending
-      ) ?? []
+  const pendingOrders = computed(() =>
+    filteredOrders.value.filter((order) => isPendingOrder(order))
   );
 
-  const completedOrders = computed(
-    () =>
-      ordersStore?.orders?.filter(
-        (order) => order.status === OrderReviewStatus.Approved
-      ) ?? []
-  );
+  const completedOrders = computed(() => {
+    const cutoff = DateTime.now()
+      .minus({ days: COMPLETED_ORDERS_CUTOFF_DAYS })
+      .startOf('day');
+    return filteredOrders.value.filter(
+      (order) =>
+        !isPendingOrder(order) &&
+        DateTime.fromJSDate(new Date(order.receivedDate)) >= cutoff
+    );
+  });
 
   const viewCaseDetails = (item: Order) => {
     const courtClassLabel = getCourtClassLabel(item.courtClass);
@@ -123,21 +159,6 @@
 
     window.open(caseDetailUrl, '_blank');
   };
-  const viewOrderDetails = (order: Order) => {
-    const courtClassLabel = getCourtClassLabel(order.courtClass);
-    const isCriminal = isCourtClassLabelCriminal(courtClassLabel);
-    const documentData: DocumentData = {
-      courtClass: order.courtClass,
-      fileId: order.physicalFileId,
-      fileNumberText: order.courtFileNumber,
-      documentId: order.packageDocumentId,
-      documentDescription: order.packageName,
-      isCriminal,
-      orderId: order.id,
-    };
-
-    shared.openOrderDocuments(documentData);
-  };
 </script>
 <style scoped>
   :deep(.v-expansion-panel) {
@@ -151,8 +172,6 @@
 
   .v-expansion-panel-text {
     background-color: var(--bg-white-500) !important;
-    max-height: 400px;
-    overflow-y: auto;
   }
 
   :deep(.v-expansion-panel-text__wrapper) {

@@ -3,25 +3,33 @@
     class="px-4 py-3 rounded-lg upload-container"
     :class="{ 'upload-disabled': props.disabled }"
   >
-    <label class="upload-label">
+    <label
+      v-if="props.collapsible"
+      for="document-upload-checkbox"
+      class="upload-label mb-0"
+    >
       <v-checkbox
+        id="document-upload-checkbox"
         v-model="showDocumentUpload"
         density="compact"
-        hide-details
+        :hide-details="true"
         class="upload-checkbox"
         :disabled="props.disabled"
       />
-      <span>Attach supporting document (optional)</span>
+      <span>{{ props.text ?? 'Attach supporting document (optional)' }}</span>
     </label>
+    <div v-else class="upload-label mb-2">
+      <span>{{ props.text ?? 'Attach supporting document (optional)' }}</span>
+    </div>
     <v-expand-transition>
-      <div v-if="showDocumentUpload" class="mt-2">
+      <div v-if="showUploadArea" :class="{ 'mt-2': props.collapsible }">
         <v-file-upload
           data-testid="review-document-upload"
           title="Upload document"
           density="comfortable"
           clearable
           :multiple="false"
-          filter-by-type=".pdf,.doc,.docx"
+          :filter-by-type="props.supportedTypes"
           scrim="primary"
           :disabled="props.disabled"
           @update:model-value="onDocumentSelected"
@@ -48,9 +56,18 @@
   import { computed, ref, watch } from 'vue';
 
   const show = defineModel<boolean>('show', { type: Boolean, required: true });
-  const props = defineProps<{
-    disabled: boolean;
-  }>();
+  const props = withDefaults(
+    defineProps<{
+      disabled: boolean;
+      text: string | null;
+      collapsible?: boolean;
+      supportedTypes?: string;
+    }>(),
+    {
+      collapsible: true,
+      supportedTypes: '.pdf,.doc,.docx',
+    }
+  );
   const selectedFile = defineModel<File | null>('selectedFile', {
     default: null,
   });
@@ -64,6 +81,10 @@
 
   const showDocumentUpload = ref<boolean>(false);
   const rejectedUploadMessage = ref<string>('');
+
+  const showUploadArea = computed(
+    () => !props.collapsible || showDocumentUpload.value
+  );
 
   const clearUploadState = () => {
     selectedUpload.value = null;

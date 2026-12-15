@@ -5,26 +5,22 @@ using System.Security.Claims;
 using System.Threading.Tasks;
 using FluentValidation;
 using JCCommon.Clients.FileServices;
-using LazyCache;
 using MapsterMapper;
 using Microsoft.Extensions.Configuration;
 using Newtonsoft.Json.Serialization;
-using Scv.Api.Documents;
-using Scv.Api.Helpers;
-using Scv.Api.Helpers.ContractResolver;
-using Scv.Api.Helpers.Extensions;
-using Scv.Api.Infrastructure;
-using Scv.Api.Models;
 using Scv.Api.Services;
 using Scv.Api.Services.Files;
+using Scv.Core.ContractResolver;
+using Scv.Core.Helpers.Extensions;
+using Scv.Core.Infrastructure;
 using Scv.Db.Contants;
+using Scv.Models;
 
 namespace Scv.Api.Processors;
 
 public class JudicialBinderProcessor : BinderProcessorBase
 {
     private readonly FileServicesClient _filesClient;
-    private readonly IAppCache _cache;
     private readonly IConfiguration _configuration;
     private readonly IDarsService _darsService;
     private readonly IMapper _mapper;
@@ -35,7 +31,6 @@ public class JudicialBinderProcessor : BinderProcessorBase
         ClaimsPrincipal currentUser,
         IValidator<BinderDto> basicValidator,
         BinderDto dto,
-        IAppCache cache,
         IMapper mapper,
         IConfiguration configuration,
         IDarsService darsService,
@@ -45,7 +40,6 @@ public class JudicialBinderProcessor : BinderProcessorBase
         _filesClient.JsonSerializerSettings.ContractResolver = new SafeContractResolver { NamingStrategy = new CamelCaseNamingStrategy() };
         _configuration = configuration;
         _darsService = darsService;
-        _cache = cache;
         _mapper = mapper;
         _civilFilesService = civilFilesService;
     }
@@ -86,11 +80,18 @@ public class JudicialBinderProcessor : BinderProcessorBase
 
             // Retrieve the full document details for the documents in the binder
             var fileDocuments = await _civilFilesService.GetDocumentsByIds(fileId, binderDocumentIds);
+            var transcriptDocuments = this.Binder.Documents
+                .Where(d => d.DocumentType == Scv.Models.Document.DocumentType.Transcript)
+                .Select(d =>
+                {
+                    d.Category = Scv.Models.Document.DocumentType.Transcript.ToString();
+                    return d;
+                });
 
             var mappedDocuments = _mapper.Map<List<BinderDocumentDto>>(fileDocuments);
 
             // Apply the original ordering
-            this.Binder.Documents = [.. mappedDocuments.OrderBy(d => documentOrder.TryGetValue(d.DocumentId, out var index) ? index : int.MaxValue)];
+            this.Binder.Documents = [.. mappedDocuments.OrderBy(d => documentOrder.TryGetValue(d.DocumentId, out var index) ? index : int.MaxValue), .. transcriptDocuments];
 
             return OperationResult.Success();
         }
@@ -130,7 +131,7 @@ public class JudicialBinderProcessor : BinderProcessorBase
         var referenceDocIds = fileDetail.ReferenceDocument.Select(r => r.ReferenceDocumentId);
 
         var transcriptDocs = this.Binder.Documents
-            .Where(d => d.DocumentType == DocumentType.Transcript)
+            .Where(d => d.DocumentType == Scv.Models.Document.DocumentType.Transcript)
             .ToList();
         if (transcriptDocs.Count > 0)
         {
@@ -187,7 +188,7 @@ public class JudicialBinderProcessor : BinderProcessorBase
 
         // Get non-transcript document IDs
         var nonTranscriptDocIds = this.Binder.Documents
-            .Where(d => d.DocumentType != DocumentType.Transcript)
+            .Where(d => d.DocumentType != Scv.Models.Document.DocumentType.Transcript)
             .Select(d => d.DocumentId);
 
         // Validate that all non-transcript document ids exist in Civil Case Detail documents or reference documents

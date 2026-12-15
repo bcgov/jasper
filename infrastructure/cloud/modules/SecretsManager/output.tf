@@ -1,9 +1,14 @@
+locals {
+  mongo_tls_secret_arn = var.use_existing_mongo_tls_secret ? data.aws_secretsmanager_secret.existing_mongo_tls_secret[0].arn : aws_secretsmanager_secret.mongo_tls_secret[0].arn
+}
+
 output "secrets_arn_list" {
   value = [
     aws_secretsmanager_secret.api_authorizer_secret.arn,
     aws_secretsmanager_secret.aspnet_core_secret.arn,
     aws_secretsmanager_secret.auth_secret.arn,
     aws_secretsmanager_secret.azure_secret.arn,
+    aws_secretsmanager_secret.court_locations_secret.arn,
     aws_secretsmanager_secret.cso_secret.arn,
     aws_secretsmanager_secret.dars_secret.arn,
     aws_secretsmanager_secret.database_secret.arn,
@@ -24,7 +29,8 @@ output "secrets_arn_list" {
     aws_secretsmanager_secret.splunk_secret.arn,
     aws_secretsmanager_secret.user_services_client_secret.arn,
     aws_secretsmanager_secret.keycloak_td_secret.arn,
-    aws_secretsmanager_secret.smb_secret.arn
+    aws_secretsmanager_secret.smb_secret.arn,
+    local.mongo_tls_secret_arn
   ]
 }
 
@@ -41,6 +47,8 @@ output "api_secrets" {
     ["AZURE__CLIENT_SECRET", "${aws_secretsmanager_secret.azure_secret.arn}:clientSecret::"],
     ["AZURE__SERVICE_ACCOUNT", "${aws_secretsmanager_secret.azure_secret.arn}:serviceAccount::"],
     ["AZURE__TENANT_ID", "${aws_secretsmanager_secret.azure_secret.arn}:tenantId::"],
+    ["COURT_LOCATIONS__ATTACHMENT_NAME", "${aws_secretsmanager_secret.court_locations_secret.arn}:attachmentName::"],
+    ["COURT_LOCATIONS__SUBJECT", "${aws_secretsmanager_secret.court_locations_secret.arn}:subject::"],
     ["CsoKeycloak__Audience", "${aws_secretsmanager_secret.keycloak_cso_secret.arn}:audience::"],
     ["CsoKeycloak__Authority", "${aws_secretsmanager_secret.keycloak_cso_secret.arn}:authority::"],
     ["CsoKeycloak__ClientId", "${aws_secretsmanager_secret.keycloak_cso_secret.arn}:client::"],
@@ -87,6 +95,7 @@ output "api_secrets" {
     ["LookupServicesClient__Url", "${aws_secretsmanager_secret.lookup_services_client_secret.arn}:baseUrl::"],
     ["MONGODB_CONNECTION_STRING", "${aws_secretsmanager_secret.database_secret.arn}:mongoDbConnectionString::"],
     ["MONGODB_NAME", "${aws_secretsmanager_secret.database_secret.arn}:mongoDbName::"],
+    ["MONGODB_TLS_PEM", local.mongo_tls_secret_arn],
     ["NUTRIENT_BE_LICENSE_KEY", "${aws_secretsmanager_secret.nutrient_secret.arn}:nutrientBeLicenseKey::"],
     ["NUTRIENT_FE_LICENSE_KEY", "${aws_secretsmanager_secret.nutrient_secret.arn}:nutrientFeLicenseKey::"],
     ["ORDER_MAX_REASSIGNMENT_NOTIFICATIONS", "${aws_secretsmanager_secret.order_secret.arn}:maxReassignmentNotifications::"],
@@ -111,6 +120,11 @@ output "api_secrets" {
     ["SplunkCollectorUrl", "${aws_secretsmanager_secret.splunk_secret.arn}:collectorUrl::"],
     ["SplunkToken", "${aws_secretsmanager_secret.splunk_secret.arn}:token::"],
     ["SUPPORT_ACCOUNT", "${aws_secretsmanager_secret.misc_secret.arn}:supportAccount::"],
+    ["TD__Url", "${aws_secretsmanager_secret.keycloak_td_secret.arn}:url::"],
+    ["TDKeycloak__Audience", "${aws_secretsmanager_secret.keycloak_td_secret.arn}:audience::"],
+    ["TDKeycloak__Authority", "${aws_secretsmanager_secret.keycloak_td_secret.arn}:authority::"],
+    ["TDKeycloak__ClientId", "${aws_secretsmanager_secret.keycloak_td_secret.arn}:client::"],
+    ["TDKeycloak__ServiceAccountSecret", "${aws_secretsmanager_secret.keycloak_td_secret.arn}:secret::"],
     ["UserServicesClient__Username", "${aws_secretsmanager_secret.user_services_client_secret.arn}:username::"],
     ["UserServicesClient__Password", "${aws_secretsmanager_secret.user_services_client_secret.arn}:password::"],
     ["UserServicesClient__Url", "${aws_secretsmanager_secret.user_services_client_secret.arn}:baseUrl::"]
@@ -169,5 +183,6 @@ output "lambda_secrets" {
     file_services_client = aws_secretsmanager_secret.file_services_client_secret.name
     pcss                 = aws_secretsmanager_secret.pcss_secret.name
     dars                 = aws_secretsmanager_secret.dars_secret.name
+    td                   = aws_secretsmanager_secret.keycloak_td_secret.name
   }
 }

@@ -5,9 +5,11 @@
 /// </summary>
 public static class CollectionNameConstants
 {
+    public const string APP_DOCUMENTS = "app_documents";
     public const string BINDERS = "binders";
     public const string CASES = "cases";
     public const string CONSTANTS = "constants";
+    public const string COURT_LOCATIONS = "court_locations";
     public const string DOCUMENT_CATEGORIES = "document_categories";
     public const string EMAIL_TEMPLATES = "email_templates";
     public const string GROUPS = "groups";
@@ -16,6 +18,8 @@ public static class CollectionNameConstants
     public const string PERMISSIONS = "permissions";
     public const string QUICK_LINKS = "quick_links";
     public const string ROLES = "roles";
+    public const string ROLES_ALIASES = "role_aliases";
     public const string TAGS = "tags";
+    public const string USER_ARTIFACTS = "user_artifacts";
     public const string USERS = "users";
 }

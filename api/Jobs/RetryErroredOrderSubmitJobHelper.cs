@@ -5,6 +5,7 @@ using Hangfire;
 using Microsoft.Extensions.Logging;
 using Scv.Db.Models;
 using Scv.Db.Repositories;
+using Scv.Models.Order;
 
 namespace Scv.Api.Jobs;
 
@@ -20,7 +21,10 @@ internal static class RetryErroredOrderSubmitJobHelper
         string retryingLogMessage)
     {
         var erroredOrders = await orderRepo.FindAsync(o =>
-            (o.Status == OrderStatus.Approved || o.Status == OrderStatus.Unapproved || o.Status == OrderStatus.AwaitingDocumentation)
+            (o.Status == OrderStatus.Approved
+                || o.Status == OrderStatus.Unapproved
+                || o.Status == OrderStatus.AwaitingDocumentation
+                || o.Status == OrderStatus.OrderMade)
             && o.SubmitStatus == SubmitStatus.Error);
 
         var orderIds = erroredOrders?

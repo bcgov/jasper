@@ -11,15 +11,15 @@ using MongoDB.Bson;
 using MongoDB.Driver;
 using Newtonsoft.Json;
 using Scv.Api.Documents;
-using Scv.Api.Helpers.Extensions;
-using Scv.Api.Infrastructure;
-using Scv.Api.Models;
-using Scv.Api.Models.Binder;
-using Scv.Api.Models.Document;
 using Scv.Api.Processors;
+using Scv.Core.Helpers.Extensions;
+using Scv.Core.Infrastructure;
 using Scv.Db.Contants;
 using Scv.Db.Models;
 using Scv.Db.Repositories;
+using Scv.Models;
+using Scv.Models.Binder;
+using Scv.Models.Document;
 
 namespace Scv.Api.Services;
 
@@ -27,6 +27,7 @@ public interface IBinderService : ICrudService<BinderDto>
 {
     Task<OperationResult<List<BinderDto>>> GetByLabels(Dictionary<string, string> labels);
     Task<OperationResult<DocumentBundleResponse>> CreateDocumentBundle(List<Dictionary<string, string>> contexts, Dictionary<string, List<string>> filters = null);
+    Task<OperationResult<DocumentBundleResponse>> ViewDocumentBundle(List<Dictionary<string, string>> contexts, Dictionary<string, List<string>> filters = null);
     Task<List<BinderDto>> SearchBinders(SearchBindersCriteria criteria = null);
     Task<OperationResult<BinderDto>> InternalUpdateAsync(BinderDto dto);
 }
@@ -69,6 +70,7 @@ public class BinderService(
             var key = $"Labels.{label.Key}";
             filter &= filterBuilder.Eq(key, label.Value);
         }
+        Logger.LogDebug("Getting binders with labels: {Labels}", JsonConvert.SerializeObject(filter));
 
         var entities = await this.Repo.FindAsync(CollectionNameConstants.BINDERS, filter);
 
@@ -89,6 +91,23 @@ public class BinderService(
             if (!processorValidation.Succeeded)
             {
                 return OperationResult<BinderDto>.Failure([.. processorValidation.Errors]);
+            }
+
+            var labels = binderProcessor.Binder?.Labels;
+            if (labels == null || labels.Count == 0)
+            {
+                return OperationResult<BinderDto>.Failure("Binder labels are required.");
+            }
+
+            var existingBindersResult = await GetByLabels(labels);
+            if (!existingBindersResult.Succeeded)
+            {
+                return OperationResult<BinderDto>.Failure([.. existingBindersResult.Errors]);
+            }
+
+            if (existingBindersResult.Payload.Count > 0)
+            {
+                return OperationResult<BinderDto>.Failure("A binder with the same labels already exists.");
             }
 
             var processResult = await binderProcessor.ProcessAsync();
@@ -161,14 +180,27 @@ public class BinderService(
         throw new NotImplementedException("Binder validations are executed via BinderProcessors");
     }
 
+    public async Task<OperationResult<DocumentBundleResponse>> ViewDocumentBundle(List<Dictionary<string, string>> contexts, Dictionary<string, List<string>> filters = null)
+    {
+        return await BuildDocumentBundle(contexts, ViewBinders, filters);
+    }
+
     public async Task<OperationResult<DocumentBundleResponse>> CreateDocumentBundle(List<Dictionary<string, string>> contexts, Dictionary<string, List<string>> filters = null)
+    {
+        return await BuildDocumentBundle(contexts, InitializeBinders, filters);
+    }
+
+    private async Task<OperationResult<DocumentBundleResponse>> BuildDocumentBundle(
+        List<Dictionary<string, string>> contexts,
+        Func<List<Dictionary<string, string>>, Task<List<BinderDto>>> binderProvider,
+        Dictionary<string, List<string>> filters = null)
     {
         var correlationId = Guid.NewGuid();
         Logger.LogInformation("Starting document bundling/merging process. CorrelationId: {CorrelationId}", correlationId);
 
         try
         {
-            var binders = await InitializeBinders(contexts);
+            var binders = await binderProvider(contexts);
 
             if (binders.Count == 0)
             {
@@ -197,7 +229,7 @@ public class BinderService(
                 }
 
                 // Exclude documents that does not have ImageId because there is no document to view, and sort by category
-                binder.Documents = [.. binder.Documents.Where(d => d.ImageId != null).OrderBy(d => GetCategoryOrder(d.Category))];
+                binder.Documents = [.. binder.Documents.Where(d => d.ImageId != null || d.OrderId != null).OrderBy(d => GetCategoryOrder(d.Category))];
             }
 
             return OperationResult<DocumentBundleResponse>.Success(new DocumentBundleResponse
@@ -231,9 +263,9 @@ public class BinderService(
         this.Logger.LogInformation(
             "SearchBinders returned {Count} results. Criteria: LabelKeysExist={KeysExist}, LabelMatches={Matches}, UpdatedBefore={UpdatedBefore}",
             binders.Count,
-            string.Join(",", criteria.LabelKeysExist ?? []),
-            string.Join(",", criteria.LabelMatches?.Keys != null ? criteria.LabelMatches.Keys : Array.Empty<string>()),
-            criteria.UpdatedBefore?.ToString("o") ?? "N/A");
+            criteria.LabelKeysExist is { Count: > 0 } labelKeys ? string.Join(",", labelKeys) : string.Empty,
+            criteria.LabelMatches?.Keys is { Count: > 0 } labelMatches ? string.Join(",", labelMatches) : string.Empty,
+            criteria.UpdatedBefore.HasValue ? criteria.UpdatedBefore.Value.ToString("o") : "N/A");
 
         return binders;
     }
@@ -252,12 +284,39 @@ public class BinderService(
 
     private static int GetCategoryOrder(string category) => category?.ToUpper() switch
     {
-        DocumentCategory.INITIATING => 0,
-        DocumentCategory.ROP => 1,
-        DocumentCategory.BAIL => 2,
-        DocumentCategory.REPORT => 3,
+        DocumentCategories.INITIATING => 0,
+        DocumentCategories.ROP => 1,
+        DocumentCategories.BAIL => 2,
+        DocumentCategories.REPORT => 3,
         _ => 4
     };
+
+    private async Task<List<BinderDto>> ViewBinders(List<Dictionary<string, string>> contexts)
+    {
+        var binders = new List<BinderDto>();
+        foreach (var context in contexts)
+        {
+            // See if binder(s) already exists for the given context
+            var bindersResult = await GetByLabels(context);
+            if (!bindersResult.Succeeded)
+            {
+                Logger.LogWarning("Failed to get binder(s) for the current context: {Error}", string.Join(",", bindersResult.Errors));
+
+                throw new InvalidOperationException("Failed to get binder(s) for the current context.");
+            }
+
+            if (bindersResult.Payload.Count == 0)
+            {
+                Logger.LogWarning("Binder missing for the current context: {Context}", string.Join(",", context));
+                throw new InvalidOperationException("Binder missing for the current context.");
+            }
+            else
+            {
+                binders.AddRange(await this.ProcessExistingBinders(bindersResult.Payload));
+            }
+        }
+        return binders;
+    }
 
     private async Task<List<BinderDto>> InitializeBinders(List<Dictionary<string, string>> contexts)
     {
@@ -269,6 +328,7 @@ public class BinderService(
             if (!bindersResult.Succeeded)
             {
                 Logger.LogWarning("Failed to get binder(s) for the current context: {Error}", string.Join(",", bindersResult.Errors));
+
                 continue;
             }
 
@@ -296,6 +356,7 @@ public class BinderService(
         if (!result.Succeeded)
         {
             this.Logger.LogWarning("Failed to process binder for the current context: {Error}", string.Join(",", result.Errors));
+
             return null;
         }
 
@@ -303,6 +364,7 @@ public class BinderService(
         if (!newBinderResult.Succeeded)
         {
             this.Logger.LogWarning("Failed to create binder for the current context: {Error}", string.Join(",", newBinderResult.Errors));
+
             return null;
         }
 
@@ -321,6 +383,7 @@ public class BinderService(
             if (!result.Succeeded)
             {
                 this.Logger.LogWarning("Failed to process binder:{Id} - {Error}", binder.Id, string.Join(",", result.Errors));
+
                 continue;
             }
 
@@ -358,25 +421,37 @@ public class BinderService(
                 .Where(d => d.DocumentType != DocumentType.File || d.ImageId != null)
                 // Default ordering is dictated by category, then the document's Order property
                 .OrderBy(d => GetCategoryOrder(d.Category))
-                .Select(d => new PdfDocumentRequest
+                .Select(d =>
                 {
-                    Type = d.DocumentType,
-                    Data = new PdfDocumentRequestDetails
+                    var documentId = d.DocumentId;
+                    if (d.DocumentType == DocumentType.File)
                     {
-                        PartId = binder.Labels.GetValue(LabelConstants.PARTICIPANT_ID),
-                        ProfSeqNo = binder.Labels.GetValue(LabelConstants.PROF_SEQ_NUMBER),
-                        CourtLevelCd = binder.Labels.GetValue(LabelConstants.COURT_LEVEL_CD),
-                        CourtClassCd = binder.Labels.GetValue(LabelConstants.COURT_CLASS_CD),
-                        FileId = binder.Labels.GetValue(LabelConstants.PHYSICAL_FILE_ID),
-                        AppearanceId = isCriminal
-                            ? binder.Labels.GetValue(LabelConstants.APPEARANCE_ID)
-                            : d.DocumentId,
-                        IsCriminal = isCriminal,
-                        CorrelationId = correlationId.ToString(),
-                        DocumentId = d.DocumentType == DocumentType.File
-                            ? WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(d.DocumentId))
-                            : d.DocumentId
+                        if (d.Category == "REF")
+                        {
+                            documentId = d.ImageId;
+                        }
+                        documentId = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(documentId));
                     }
+
+                    return new PdfDocumentRequest
+                    {
+                        Type = d.DocumentType,
+                        Data = new PdfDocumentRequestDetails
+                        {
+                            PartId = binder.Labels.GetValue(LabelConstants.PARTICIPANT_ID),
+                            ProfSeqNo = binder.Labels.GetValue(LabelConstants.PROF_SEQ_NUMBER),
+                            CourtLevelCd = binder.Labels.GetValue(LabelConstants.COURT_LEVEL_CD),
+                            CourtClassCd = binder.Labels.GetValue(LabelConstants.COURT_CLASS_CD),
+                            FileId = binder.Labels.GetValue(LabelConstants.PHYSICAL_FILE_ID),
+                            AppearanceId = isCriminal
+                                ? binder.Labels.GetValue(LabelConstants.APPEARANCE_ID)
+                                : d.DocumentId,
+                            IsCriminal = isCriminal,
+                            CorrelationId = correlationId.ToString(),
+                            DocumentId = documentId,
+                            OrderId = d.OrderId
+                        }
+                    };
                 });
             bundleRequests.AddRange(binderDocRequests);
         }

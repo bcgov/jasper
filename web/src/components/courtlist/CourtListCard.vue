@@ -27,7 +27,11 @@
             }}
           </h5>
         </v-col>
-        <v-col />
+        <v-col v-if="canViewSharedFolder">
+          <v-btn data-test="view-shared-folder-btn" @click="openSharedFolder">
+            View Shared Folder
+          </v-btn>
+        </v-col>
       </v-row>
 
       <v-row>
@@ -44,8 +48,21 @@
         </v-col>
         <v-col>
           <h5>
-            <a :href="infoAddress" target="_blank">
-              See more about this location
+            <button
+              v-if="canUseEnhancedCourtLocation"
+              type="button"
+              class="link-button text-decoration-underline cursor-pointer"
+              @click="
+                emit('open-location-info', {
+                  locationId: cardInfo.courtListLocationID.toString(),
+                  locationName: cardInfo.courtListLocation,
+                })
+              "
+            >
+              {{ seeMoreText }}
+            </button>
+            <a :href="matchedLocation?.infoLink" target="_blank" v-else>
+              {{ seeMoreText }}
               <v-icon :icon="mdiOpenInNew" size="x-small" />
             </a>
           </h5>
@@ -56,26 +73,76 @@
 </template>
 
 <script setup lang="ts">
+  import { PERMISSIONS } from '@/constants/permissions';
   import { useCommonStore } from '@/stores';
   import { CourtListCardInfo } from '@/types/courtlist';
+  import { hasPermission, resolveCourtLocation } from '@/utils/utils';
   import { mdiOpenInNew } from '@mdi/js';
   import { computed, PropType } from 'vue';
-
+  import { useRouter } from 'vue-router';
   const props = defineProps({
     cardInfo: {
       type: Object as PropType<CourtListCardInfo>,
       required: true,
     },
+    date: {
+      type: String,
+      required: true,
+    },
   });
 
+  const seeMoreText = 'See more about this location';
+
   const commonStore = useCommonStore();
-  const infoAddress = computed<string>(() => {
-    // Try to get the location from the store using the id since it is the most reliable.
-    // Failing that, try to get the location from the name
-    return commonStore.courtRoomsAndLocations.filter(
-      (location) =>
-        location.locationId === props.cardInfo.courtListLocationID.toString() ||
-        location.name === props.cardInfo.courtListLocation
-    )[0]?.infoLink;
-  });
+  const router = useRouter();
+
+  const emit = defineEmits<{
+    (
+      event: 'open-location-info',
+      opts: { locationId?: string; locationName?: string }
+    ): void;
+  }>();
+
+  const canViewSharedFolder = computed(
+    () =>
+      commonStore.userInfo?.permissions?.includes(
+        PERMISSIONS.LIST_TRANSITORY_DOCUMENTS
+      ) ?? false
+  );
+
+  const canUseEnhancedCourtLocation = computed(() =>
+    hasPermission(PERMISSIONS.USE_ENHANCED_COURT_LOCATION)
+  );
+
+  const openSharedFolder = (): void => {
+    const route = router.resolve({
+      name: 'TransitoryDocuments',
+      params: {
+        locationId: props.cardInfo.courtListLocationID.toString(),
+        roomCd: props.cardInfo.courtListRoom,
+        date: props.date,
+      },
+      query: { location: props.cardInfo.courtListLocation },
+    });
+
+    window.open(route.href, '_blank', 'noopener');
+  };
+
+  const matchedLocation = computed(() =>
+    resolveCourtLocation(
+      commonStore.courtRoomsAndLocations,
+      props.cardInfo.courtListLocationID.toString(),
+      props.cardInfo.courtListLocation
+    )
+  );
 </script>
+
+<style scoped>
+  .link-button {
+    background: none;
+    border: 0;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+  }
+</style>

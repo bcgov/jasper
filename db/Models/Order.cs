@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using MongoDB.Bson.Serialization.Attributes;
 using MongoDB.EntityFrameworkCore;
 using Scv.Db.Contants;
+using Scv.Models.Order;
 
 namespace Scv.Db.Models;
 
@@ -23,6 +24,8 @@ public class Order : EntityBase
     public byte[] SupportingDocumentData { get; set; }
     public int ReminderNotificationsSent { get; set; } = 0;
     public int ReassignmentNotificationsSent { get; set; } = 0;
+    public double? OriginalSentToPartId { get; set; }
+    public string? OriginalSentToName { get; set; }
 }
 
 public class OrderRequest
@@ -43,22 +46,6 @@ public class OrderRequest
     public List<Party> Parties { get; set; } = [];
     public List<PackageDocument> PackageDocuments { get; set; } = [];
     public List<RelevantCeisDocument> RelevantCeisDocuments { get; set; } = [];
-}
-
-public enum OrderStatus
-{
-    Unapproved,
-    Pending,
-    Approved,
-    AwaitingDocumentation
-}
-
-public enum SubmitStatus
-{
-    Pending,
-    Sending,
-    Submitted,
-    Error,
 }
 
 public class Party

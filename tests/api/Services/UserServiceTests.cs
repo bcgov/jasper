@@ -10,17 +10,16 @@ using LazyCache.Providers;
 using Mapster;
 using MapsterMapper;
 using Microsoft.Extensions.Caching.Memory;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using MongoDB.Bson;
 using Moq;
-using Scv.Api.Helpers;
 using Scv.Api.Infrastructure.Mappings;
-using Scv.Api.Models.AccessControlManagement;
-using Scv.Api.Models.Location;
 using Scv.Api.Services;
+using Scv.Core.Helpers;
 using Scv.Db.Models;
 using Scv.Db.Repositories;
+using Scv.Models.AccessControlManagement;
+using Scv.Models.Location;
 using Xunit;
 
 namespace tests.api.Services;
@@ -34,7 +33,6 @@ public class UserServiceTests : ServiceTestBase
     private readonly Mock<IPermissionRepository> _mockPermissionRepo;
     private readonly Mock<ILocationService> _mockLocationService;
     private readonly UserService _userService;
-    private readonly Mock<IConfiguration> _mockConfig;
 
     public UserServiceTests()
     {
@@ -48,12 +46,6 @@ public class UserServiceTests : ServiceTestBase
         var config = new TypeAdapterConfig();
         config.Apply(new AccessControlManagementMapping());
         var mapper = new Mapper(config);
-
-        // IConfiguration setup
-        _mockConfig = new Mock<IConfiguration>();
-        var mockSection = new Mock<IConfigurationSection>();
-        mockSection.Setup(s => s.Value).Returns(_faker.Random.Number().ToString());
-        _mockConfig.Setup(c => c.GetSection("Caching:LocationExpiryMinutes")).Returns(mockSection.Object);
 
         // ILogger setup
         var logger = new Mock<ILogger<UserService>>();
@@ -192,7 +184,7 @@ public class UserServiceTests : ServiceTestBase
             .Setup(r => r.GetAllAsync())
             .ReturnsAsync([
                 new Group {
-                    Id = dto.GroupIds.First(),
+                    Id = dto.GroupIds[0],
                     Name = _faker.Lorem.Word(),
                     Description = _faker.Lorem.Paragraph()
                 }
@@ -238,7 +230,7 @@ public class UserServiceTests : ServiceTestBase
         Assert.NotNull(result);
         Assert.False(result.Succeeded);
         Assert.Single(result.Errors);
-        Assert.Equal("Entity not found.", result.Errors.First());
+        Assert.Equal("Entity not found.", result.Errors[0]);
         _mockUserRepo.Verify(r => r.GetByIdAsync(fakeId), Times.Once);
         _mockUserRepo.Verify(r => r.DeleteAsync(It.IsAny<User>()), Times.Never);
     }
@@ -256,7 +248,7 @@ public class UserServiceTests : ServiceTestBase
         Assert.NotNull(result);
         Assert.False(result.Succeeded);
         Assert.Single(result.Errors);
-        Assert.Equal("Error when deleting data.", result.Errors.First());
+        Assert.Equal("Error when deleting data.", result.Errors[0]);
         _mockUserRepo.Verify(r => r.GetByIdAsync(fakeId), Times.Once);
         _mockUserRepo.Verify(r => r.DeleteAsync(It.IsAny<User>()), Times.Never);
     }
@@ -337,7 +329,7 @@ public class UserServiceTests : ServiceTestBase
     {
         _mockUserRepo
             .Setup(u => u.FindAsync(It.IsAny<Expression<Func<User, bool>>>()))
-            .ReturnsAsync((IEnumerable<User>)[]);
+            .ReturnsAsync([]);
 
         var result = await _userService.GetWithPermissionsAsync(_faker.Internet.Email());
 
@@ -362,12 +354,56 @@ public class UserServiceTests : ServiceTestBase
         var result = await _userService.GetWithPermissionsAsync(_faker.Internet.Email());
 
         Assert.NotNull(result);
+        Assert.Empty(result.Groups ?? []);
+        Assert.Empty(result.Roles ?? []);
+        Assert.Empty(result.Permissions ?? []);
         _mockUserRepo.Verify(u => u.FindAsync(It.IsAny<Expression<Func<User, bool>>>()), Times.Once());
+    }
+
+    [Fact]
+    public async Task GetWithPermissions_ShouldReturnEarly_WhenUserAndGroupsHaveNoRoleIds()
+    {
+        var groupName = _faker.Lorem.Word();
+
+        _mockUserRepo
+            .Setup(u => u.FindAsync(It.IsAny<Expression<Func<User, bool>>>()))
+            .ReturnsAsync([
+                new() {
+                Id = ObjectId.GenerateNewId().ToString(),
+                FirstName = _faker.Person.FirstName,
+                LastName = _faker.Person.LastName,
+                Email = _faker.Internet.Email(),
+                GroupIds = [ObjectId.GenerateNewId().ToString()],
+                RoleIds = []
+            }
+            ]);
+        _mockGroupRepo
+            .Setup(g => g.FindAsync(It.IsAny<Expression<Func<Group, bool>>>()))
+            .ReturnsAsync([
+                new() {
+                Id = ObjectId.GenerateNewId().ToString(),
+                Name = groupName,
+                Description = _faker.Lorem.Paragraph(),
+                RoleIds = []
+            }
+            ]);
+
+        var result = await _userService.GetWithPermissionsAsync(_faker.Internet.Email());
+
+        Assert.NotNull(result);
+        Assert.Contains(groupName, result.Groups);
+        Assert.Empty(result.RoleIds);
+        Assert.Empty(result.Roles ?? []);
+        Assert.Empty(result.Permissions ?? []);
+        _mockRoleRepo.Verify(r => r.FindAsync(It.IsAny<Expression<Func<Role, bool>>>()), Times.Never);
+        _mockPermissionRepo.Verify(p => p.FindAsync(It.IsAny<Expression<Func<Permission, bool>>>()), Times.Never);
     }
 
     [Fact]
     public async Task GetWithPermissions_ShouldReturnUserWithoutPermissions_WhenRoleIdsIsEmpty()
     {
+        var groupName = _faker.Lorem.Word();
+
         _mockUserRepo
             .Setup(u => u.FindAsync(It.IsAny<Expression<Func<User, bool>>>()))
             .ReturnsAsync([
@@ -381,11 +417,20 @@ public class UserServiceTests : ServiceTestBase
             ]);
         _mockGroupRepo
             .Setup(g => g.FindAsync(It.IsAny<Expression<Func<Group, bool>>>()))
-            .ReturnsAsync((IEnumerable<Group>)[]);
+            .ReturnsAsync([
+                new() {
+                    Id = ObjectId.GenerateNewId().ToString(),
+                    Name = groupName,
+                    Description = _faker.Lorem.Paragraph()
+                }
+            ]);
 
         var result = await _userService.GetWithPermissionsAsync(_faker.Internet.Email());
 
         Assert.NotNull(result);
+        Assert.Contains(groupName, result.Groups);
+        Assert.Empty(result.Roles ?? []);
+        Assert.Empty(result.Permissions ?? []);
         _mockUserRepo.Verify(u => u.FindAsync(It.IsAny<Expression<Func<User, bool>>>()), Times.Once());
         _mockGroupRepo.Verify(g => g.FindAsync(It.IsAny<Expression<Func<Group, bool>>>()), Times.Once());
     }
@@ -393,6 +438,9 @@ public class UserServiceTests : ServiceTestBase
     [Fact]
     public async Task GetWithPermissions_ShouldReturnUserWithoutPermissions_WhenPermissionIdsIsEmpty()
     {
+        var groupName = _faker.Lorem.Word();
+        var roleName = _faker.Lorem.Word();
+
         _mockUserRepo
             .Setup(u => u.FindAsync(It.IsAny<Expression<Func<User, bool>>>()))
             .ReturnsAsync([
@@ -401,7 +449,8 @@ public class UserServiceTests : ServiceTestBase
                     FirstName = _faker.Person.FirstName,
                     LastName = _faker.Person.LastName,
                     Email = _faker.Internet.Email(),
-                    GroupIds = [ObjectId.GenerateNewId().ToString()]
+                    GroupIds = [ObjectId.GenerateNewId().ToString()],
+                    RoleIds = [ObjectId.GenerateNewId().ToString()]
                 }
             ]);
         _mockGroupRepo
@@ -409,7 +458,7 @@ public class UserServiceTests : ServiceTestBase
             .ReturnsAsync([
                 new() {
                     Id = ObjectId.GenerateNewId().ToString(),
-                    Name = _faker.Lorem.Word(),
+                    Name = groupName,
                     Description = _faker.Lorem.Paragraph(),
                     RoleIds = [ObjectId.GenerateNewId().ToString()]
                 }
@@ -419,22 +468,30 @@ public class UserServiceTests : ServiceTestBase
             .ReturnsAsync([
                 new() {
                     Id = ObjectId.GenerateNewId().ToString(),
-                    Name = _faker.Lorem.Word(),
+                    Name = roleName,
                     Description = _faker.Lorem.Paragraph(),
+                    PermissionIds = [ObjectId.GenerateNewId().ToString()]
                 }
             ]);
 
         var result = await _userService.GetWithPermissionsAsync(_faker.Internet.Email());
 
         Assert.NotNull(result);
+        Assert.Contains(groupName, result.Groups);
+        Assert.Contains(roleName, result.Roles);
+        Assert.Empty(result.Permissions ?? []);
         _mockUserRepo.Verify(u => u.FindAsync(It.IsAny<Expression<Func<User, bool>>>()), Times.Once());
         _mockGroupRepo.Verify(g => g.FindAsync(It.IsAny<Expression<Func<Group, bool>>>()), Times.Once());
-        _mockRoleRepo.Verify(g => g.FindAsync(It.IsAny<Expression<Func<Role, bool>>>()), Times.Once());
+        _mockRoleRepo.Verify(g => g.FindAsync(It.IsAny<Expression<Func<Role, bool>>>()), Times.Exactly(2));
     }
 
     [Fact]
     public async Task GetWithPermissions_ShouldReturnUserPermissions()
     {
+        var groupName = _faker.Lorem.Word();
+        var roleName = _faker.Lorem.Word();
+        var permissionCode = _faker.Lorem.Word();
+
         _mockUserRepo
             .Setup(u => u.FindAsync(It.IsAny<Expression<Func<User, bool>>>()))
             .ReturnsAsync([
@@ -443,7 +500,8 @@ public class UserServiceTests : ServiceTestBase
                     FirstName = _faker.Person.FirstName,
                     LastName = _faker.Person.LastName,
                     Email = _faker.Internet.Email(),
-                    GroupIds = [ObjectId.GenerateNewId().ToString()]
+                    GroupIds = [ObjectId.GenerateNewId().ToString()],
+                    RoleIds = [ObjectId.GenerateNewId().ToString()]
                 }
             ]);
         _mockGroupRepo
@@ -451,7 +509,7 @@ public class UserServiceTests : ServiceTestBase
             .ReturnsAsync([
                 new() {
                     Id = ObjectId.GenerateNewId().ToString(),
-                    Name = _faker.Lorem.Word(),
+                    Name = groupName,
                     Description = _faker.Lorem.Paragraph(),
                     RoleIds = [ObjectId.GenerateNewId().ToString()]
                 }
@@ -461,7 +519,7 @@ public class UserServiceTests : ServiceTestBase
             .ReturnsAsync([
                 new() {
                     Id = ObjectId.GenerateNewId().ToString(),
-                    Name = _faker.Lorem.Word(),
+                    Name = roleName,
                     Description = _faker.Lorem.Paragraph(),
                     PermissionIds = [ObjectId.GenerateNewId().ToString()]
                 }
@@ -472,7 +530,7 @@ public class UserServiceTests : ServiceTestBase
                 new() {
                     Id = ObjectId.GenerateNewId().ToString(),
                     Name = _faker.Lorem.Word(),
-                    Code = _faker.Lorem.Word(),
+                    Code = permissionCode,
                     Description = _faker.Lorem.Paragraph(),
                 }
             ]);
@@ -480,10 +538,174 @@ public class UserServiceTests : ServiceTestBase
         var result = await _userService.GetWithPermissionsAsync(_faker.Internet.Email());
 
         Assert.NotNull(result);
+        Assert.Contains(groupName, result.Groups);
+        Assert.Contains(roleName, result.Roles);
+        Assert.Contains(permissionCode, result.Permissions);
         _mockUserRepo.Verify(u => u.FindAsync(It.IsAny<Expression<Func<User, bool>>>()), Times.Once());
         _mockGroupRepo.Verify(g => g.FindAsync(It.IsAny<Expression<Func<Group, bool>>>()), Times.Once());
         _mockRoleRepo.Verify(g => g.FindAsync(It.IsAny<Expression<Func<Role, bool>>>()), Times.Exactly(2));
         _mockPermissionRepo.Verify(g => g.FindAsync(It.IsAny<Expression<Func<Permission, bool>>>()), Times.Once());
+    }
+
+    [Fact]
+    public async Task GetByGuidWithPermissionsAsync_ShouldReturnNull_WhenGuidDoesNotExist()
+    {
+        _mockUserRepo
+            .Setup(u => u.FindAsync(It.IsAny<Expression<Func<User, bool>>>()))
+            .ReturnsAsync((IEnumerable<User>)null);
+
+        var result = await _userService.GetByGuidWithPermissionsAsync(_faker.Random.Guid().ToString());
+
+        Assert.Null(result);
+        _mockUserRepo.Verify(u => u.FindAsync(It.IsAny<Expression<Func<User, bool>>>()), Times.Once());
+    }
+
+    [Fact]
+    public async Task GetByGuidWithPermissionsAsync_ShouldReturnNull_WhenGuidDoesNotExistAndReturnsEmpty()
+    {
+        _mockUserRepo
+            .Setup(u => u.FindAsync(It.IsAny<Expression<Func<User, bool>>>()))
+            .ReturnsAsync([]);
+
+        var result = await _userService.GetByGuidWithPermissionsAsync(_faker.Random.Guid().ToString());
+
+        Assert.Null(result);
+        _mockUserRepo.Verify(u => u.FindAsync(It.IsAny<Expression<Func<User, bool>>>()), Times.Once());
+    }
+
+    [Fact]
+    public async Task GetByGuidWithPermissionsAsync_ShouldReturnUserWithPermissions()
+    {
+        var groupName = _faker.Lorem.Word();
+        var roleName = _faker.Lorem.Word();
+        var permissionCode = _faker.Lorem.Word();
+        var guid = _faker.Random.Guid().ToString();
+
+        _mockUserRepo
+            .Setup(u => u.FindAsync(It.IsAny<Expression<Func<User, bool>>>()))
+            .ReturnsAsync([
+                new() {
+                    Id = ObjectId.GenerateNewId().ToString(),
+                    NativeGuid = guid,
+                    FirstName = _faker.Person.FirstName,
+                    LastName = _faker.Person.LastName,
+                    Email = _faker.Internet.Email(),
+                    GroupIds = [ObjectId.GenerateNewId().ToString()],
+                    RoleIds = [ObjectId.GenerateNewId().ToString()]
+                }
+            ]);
+        _mockGroupRepo
+            .Setup(g => g.FindAsync(It.IsAny<Expression<Func<Group, bool>>>()))
+            .ReturnsAsync([
+                new() {
+                    Id = ObjectId.GenerateNewId().ToString(),
+                    Name = groupName,
+                    Description = _faker.Lorem.Paragraph(),
+                    RoleIds = [ObjectId.GenerateNewId().ToString()]
+                }
+            ]);
+        _mockRoleRepo
+            .Setup(g => g.FindAsync(It.IsAny<Expression<Func<Role, bool>>>()))
+            .ReturnsAsync([
+                new() {
+                    Id = ObjectId.GenerateNewId().ToString(),
+                    Name = roleName,
+                    Description = _faker.Lorem.Paragraph(),
+                    PermissionIds = [ObjectId.GenerateNewId().ToString()]
+                }
+            ]);
+        _mockPermissionRepo
+            .Setup(g => g.FindAsync(It.IsAny<Expression<Func<Permission, bool>>>()))
+            .ReturnsAsync([
+                new() {
+                    Id = ObjectId.GenerateNewId().ToString(),
+                    Name = _faker.Lorem.Word(),
+                    Code = permissionCode,
+                    Description = _faker.Lorem.Paragraph(),
+                }
+            ]);
+
+        var result = await _userService.GetByGuidWithPermissionsAsync(guid);
+
+        Assert.NotNull(result);
+        Assert.Contains(groupName, result.Groups);
+        Assert.Contains(roleName, result.Roles);
+        Assert.Contains(permissionCode, result.Permissions);
+        _mockUserRepo.Verify(u => u.FindAsync(It.IsAny<Expression<Func<User, bool>>>()), Times.Once());
+    }
+
+    [Fact]
+    public async Task GetByIdWithPermissionsAsync_ShouldReturnNull_WhenUserNotFound()
+    {
+        var fakeId = ObjectId.GenerateNewId().ToString();
+
+        _mockUserRepo
+            .Setup(u => u.GetByIdAsync(fakeId))
+            .ReturnsAsync((User)null);
+
+        var result = await _userService.GetByIdWithPermissionsAsync(fakeId);
+
+        Assert.Null(result);
+        _mockUserRepo.Verify(u => u.GetByIdAsync(fakeId), Times.Once());
+    }
+
+    [Fact]
+    public async Task GetByIdWithPermissionsAsync_ShouldReturnUserWithPermissions()
+    {
+        var groupName = _faker.Lorem.Word();
+        var roleName = _faker.Lorem.Word();
+        var permissionCode = _faker.Lorem.Word();
+        var fakeId = ObjectId.GenerateNewId().ToString();
+
+        _mockUserRepo
+            .Setup(u => u.GetByIdAsync(fakeId))
+            .ReturnsAsync(new User
+            {
+                Id = fakeId,
+                FirstName = _faker.Person.FirstName,
+                LastName = _faker.Person.LastName,
+                Email = _faker.Internet.Email(),
+                GroupIds = [ObjectId.GenerateNewId().ToString()],
+                RoleIds = [ObjectId.GenerateNewId().ToString()]
+            });
+        _mockGroupRepo
+            .Setup(g => g.FindAsync(It.IsAny<Expression<Func<Group, bool>>>()))
+            .ReturnsAsync([
+                new() {
+                    Id = ObjectId.GenerateNewId().ToString(),
+                    Name = groupName,
+                    Description = _faker.Lorem.Paragraph(),
+                    RoleIds = [ObjectId.GenerateNewId().ToString()]
+                }
+            ]);
+        _mockRoleRepo
+            .Setup(g => g.FindAsync(It.IsAny<Expression<Func<Role, bool>>>()))
+            .ReturnsAsync([
+                new() {
+                    Id = ObjectId.GenerateNewId().ToString(),
+                    Name = roleName,
+                    Description = _faker.Lorem.Paragraph(),
+                    PermissionIds = [ObjectId.GenerateNewId().ToString()]
+                }
+            ]);
+        _mockPermissionRepo
+            .Setup(g => g.FindAsync(It.IsAny<Expression<Func<Permission, bool>>>()))
+            .ReturnsAsync([
+                new() {
+                    Id = ObjectId.GenerateNewId().ToString(),
+                    Name = _faker.Lorem.Word(),
+                    Code = permissionCode,
+                    Description = _faker.Lorem.Paragraph(),
+                }
+            ]);
+
+        var result = await _userService.GetByIdWithPermissionsAsync(fakeId);
+
+        Assert.NotNull(result);
+        Assert.Contains(groupName, result.Groups);
+        Assert.Contains(roleName, result.Roles);
+        Assert.Contains(permissionCode, result.Permissions);
+        _mockUserRepo.Verify(u => u.GetByIdAsync(fakeId), Times.Once());
     }
 
     [Fact]
@@ -774,5 +996,360 @@ public class UserServiceTests : ServiceTestBase
         Assert.Single(result.Errors);
         Assert.Equal("Error updating release notes.", result.Errors[0]);
         _mockUserRepo.Verify(r => r.UpdateAsync(It.IsAny<User>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task GetWithPermissions_ShouldPopulateRolesFromGroup_WhenUserHasNoRoleIds()
+    {
+        var groupRoleId = ObjectId.GenerateNewId().ToString();
+        var roleName = _faker.Lorem.Word();
+
+        _mockUserRepo
+            .Setup(u => u.FindAsync(It.IsAny<Expression<Func<User, bool>>>()))
+            .ReturnsAsync([
+                new() {
+                Id = ObjectId.GenerateNewId().ToString(),
+                FirstName = _faker.Person.FirstName,
+                LastName = _faker.Person.LastName,
+                Email = _faker.Internet.Email(),
+                GroupIds = [ObjectId.GenerateNewId().ToString()],
+                RoleIds = []
+            }
+            ]);
+        _mockGroupRepo
+            .Setup(g => g.FindAsync(It.IsAny<Expression<Func<Group, bool>>>()))
+            .ReturnsAsync([
+                new() {
+                Id = ObjectId.GenerateNewId().ToString(),
+                Name = _faker.Lorem.Word(),
+                Description = _faker.Lorem.Paragraph(),
+                RoleIds = [groupRoleId]
+            }
+            ]);
+        _mockRoleRepo
+            .Setup(r => r.FindAsync(It.IsAny<Expression<Func<Role, bool>>>()))
+            .ReturnsAsync([
+                new() {
+                Id = groupRoleId,
+                Name = roleName,
+                Description = _faker.Lorem.Paragraph()
+            }
+            ]);
+
+        var result = await _userService.GetWithPermissionsAsync(_faker.Internet.Email());
+
+        Assert.NotNull(result);
+        Assert.Contains(roleName, result.Roles);
+        Assert.Contains(groupRoleId, result.RoleIds);
+    }
+
+    [Fact]
+    public async Task GetWithPermissions_ShouldDeduplicateRoleIds_WhenUserAndGroupShareSameRoleId()
+    {
+        var sharedRoleId = ObjectId.GenerateNewId().ToString();
+
+        _mockUserRepo
+            .Setup(u => u.FindAsync(It.IsAny<Expression<Func<User, bool>>>()))
+            .ReturnsAsync([
+                new() {
+                Id = ObjectId.GenerateNewId().ToString(),
+                FirstName = _faker.Person.FirstName,
+                LastName = _faker.Person.LastName,
+                Email = _faker.Internet.Email(),
+                GroupIds = [ObjectId.GenerateNewId().ToString()],
+                RoleIds = [sharedRoleId.ToUpperInvariant()]
+            }
+            ]);
+        _mockGroupRepo
+            .Setup(g => g.FindAsync(It.IsAny<Expression<Func<Group, bool>>>()))
+            .ReturnsAsync([
+                new() {
+                Id = ObjectId.GenerateNewId().ToString(),
+                Name = _faker.Lorem.Word(),
+                Description = _faker.Lorem.Paragraph(),
+                RoleIds = [sharedRoleId.ToLowerInvariant()]
+            }
+            ]);
+        _mockRoleRepo
+            .Setup(r => r.FindAsync(It.IsAny<Expression<Func<Role, bool>>>()))
+            .ReturnsAsync([]);
+
+        var result = await _userService.GetWithPermissionsAsync(_faker.Internet.Email());
+
+        Assert.NotNull(result);
+        Assert.Single(result.RoleIds);
+    }
+
+    [Fact]
+    public async Task UploadSignatureAsync_ShouldReturnSuccess_AndSetSignature()
+    {
+        var fakeId = _faker.Random.AlphaNumeric(10);
+        var content = new byte[] { 10, 20, 30 };
+        var user = new User
+        {
+            FirstName = _faker.Person.FirstName,
+            LastName = _faker.Person.LastName,
+            Email = _faker.Person.Email,
+        };
+
+        _mockUserRepo.Setup(r => r.GetByIdAsync(fakeId)).ReturnsAsync(user);
+        _mockUserRepo.Setup(r => r.UpdateAsync(It.IsAny<User>())).Returns(Task.CompletedTask);
+
+        var result = await _userService.UploadSignatureAsync(fakeId, content, "image/png");
+
+        Assert.NotNull(result);
+        Assert.True(result.Succeeded);
+        Assert.Equal(content, user.Signature);
+        Assert.Equal("image/png", user.SignatureContentType);
+        _mockUserRepo.Verify(r => r.GetByIdAsync(fakeId), Times.Once);
+        _mockUserRepo.Verify(r => r.UpdateAsync(user), Times.Once);
+    }
+
+    [Fact]
+    public async Task UploadSignatureAsync_ShouldReturnFailure_WhenUserNotFound()
+    {
+        var fakeId = _faker.Random.AlphaNumeric(10);
+
+        _mockUserRepo.Setup(r => r.GetByIdAsync(fakeId)).ReturnsAsync((User)null);
+
+        var result = await _userService.UploadSignatureAsync(fakeId, [1, 2, 3, 4], "image/png");
+
+        Assert.NotNull(result);
+        Assert.False(result.Succeeded);
+        Assert.Single(result.Errors);
+        Assert.Equal("User not found.", result.Errors[0]);
+        _mockUserRepo.Verify(r => r.GetByIdAsync(fakeId), Times.Once);
+        _mockUserRepo.Verify(r => r.UpdateAsync(It.IsAny<User>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task UploadSignatureAsync_ShouldReturnFailure_WhenExceptionIsThrown()
+    {
+        var fakeId = _faker.Random.AlphaNumeric(10);
+        var user = new User
+        {
+            FirstName = _faker.Person.FirstName,
+            LastName = _faker.Person.LastName,
+            Email = _faker.Person.Email,
+        };
+
+        _mockUserRepo.Setup(r => r.GetByIdAsync(fakeId)).ReturnsAsync(user);
+        _mockUserRepo.Setup(r => r.UpdateAsync(It.IsAny<User>())).ThrowsAsync(new InvalidOperationException());
+
+        var result = await _userService.UploadSignatureAsync(fakeId, [1, 2, 3, 4], "image/png");
+
+        Assert.NotNull(result);
+        Assert.False(result.Succeeded);
+        Assert.Single(result.Errors);
+        Assert.Equal("Error uploading signature.", result.Errors[0]);
+        _mockUserRepo.Verify(r => r.GetByIdAsync(fakeId), Times.Once);
+    }
+
+    [Fact]
+    public async Task UploadInitialsAsync_ShouldReturnSuccess_AndSetInitials()
+    {
+        var fakeId = _faker.Random.AlphaNumeric(10);
+        var content = new byte[] { 40, 50, 60 };
+        var user = new User
+        {
+            FirstName = _faker.Person.FirstName,
+            LastName = _faker.Person.LastName,
+            Email = _faker.Person.Email,
+        };
+
+        _mockUserRepo.Setup(r => r.GetByIdAsync(fakeId)).ReturnsAsync(user);
+        _mockUserRepo.Setup(r => r.UpdateAsync(It.IsAny<User>())).Returns(Task.CompletedTask);
+
+        var result = await _userService.UploadInitialsAsync(fakeId, content, "image/png");
+
+        Assert.NotNull(result);
+        Assert.True(result.Succeeded);
+        Assert.Equal(content, user.Initials);
+        Assert.Equal("image/png", user.InitialsContentType);
+        _mockUserRepo.Verify(r => r.GetByIdAsync(fakeId), Times.Once);
+        _mockUserRepo.Verify(r => r.UpdateAsync(user), Times.Once);
+    }
+
+    [Fact]
+    public async Task UploadInitialsAsync_ShouldReturnFailure_WhenUserNotFound()
+    {
+        var fakeId = _faker.Random.AlphaNumeric(10);
+
+        _mockUserRepo.Setup(r => r.GetByIdAsync(fakeId)).ReturnsAsync((User)null);
+
+        var result = await _userService.UploadInitialsAsync(fakeId, [1, 2, 3, 4], "image/png");
+
+        Assert.NotNull(result);
+        Assert.False(result.Succeeded);
+        Assert.Single(result.Errors);
+        Assert.Equal("User not found.", result.Errors[0]);
+        _mockUserRepo.Verify(r => r.GetByIdAsync(fakeId), Times.Once);
+        _mockUserRepo.Verify(r => r.UpdateAsync(It.IsAny<User>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task UploadInitialsAsync_ShouldReturnFailure_WhenExceptionIsThrown()
+    {
+        var fakeId = _faker.Random.AlphaNumeric(10);
+        var user = new User
+        {
+            FirstName = _faker.Person.FirstName,
+            LastName = _faker.Person.LastName,
+            Email = _faker.Person.Email,
+        };
+
+        _mockUserRepo.Setup(r => r.GetByIdAsync(fakeId)).ReturnsAsync(user);
+        _mockUserRepo.Setup(r => r.UpdateAsync(It.IsAny<User>())).ThrowsAsync(new InvalidOperationException());
+
+        var result = await _userService.UploadInitialsAsync(fakeId, [1, 2, 3, 4], "image/png");
+
+        Assert.NotNull(result);
+        Assert.False(result.Succeeded);
+        Assert.Single(result.Errors);
+        Assert.Equal("Error uploading initials.", result.Errors[0]);
+        _mockUserRepo.Verify(r => r.GetByIdAsync(fakeId), Times.Once);
+    }
+
+    [Fact]
+    public async Task GetSignatureAsync_ShouldReturnImage_WhenSignatureExists()
+    {
+        var fakeId = _faker.Random.AlphaNumeric(10);
+        var judgeId = _faker.Random.Int(1, 1000);
+        var content = new byte[] { 10, 20, 30 };
+        var user = new User
+        {
+            FirstName = _faker.Person.FirstName,
+            LastName = _faker.Person.LastName,
+            Email = _faker.Person.Email,
+            JudgeId = judgeId,
+            Signature = content,
+            SignatureContentType = "image/png",
+        };
+
+        _mockUserRepo
+            .Setup(r => r.FindAsync(It.IsAny<Expression<Func<User, bool>>>()))
+            .ReturnsAsync([user]);
+
+        var result = await _userService.GetSignatureAsync(fakeId, judgeId);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(content, result.Payload.Content);
+        Assert.Equal("image/png", result.Payload.ContentType);
+    }
+
+    [Fact]
+    public async Task GetSignatureAsync_ShouldFallBackToOctetStream_WhenContentTypeMissing()
+    {
+        var fakeId = _faker.Random.AlphaNumeric(10);
+        var judgeId = _faker.Random.Int(1, 1000);
+        var user = new User
+        {
+            FirstName = _faker.Person.FirstName,
+            LastName = _faker.Person.LastName,
+            Email = _faker.Person.Email,
+            JudgeId = judgeId,
+            Signature = [1, 2, 3],
+            SignatureContentType = null,
+        };
+
+        _mockUserRepo
+            .Setup(r => r.FindAsync(It.IsAny<Expression<Func<User, bool>>>()))
+            .ReturnsAsync([user]);
+
+        var result = await _userService.GetSignatureAsync(fakeId, judgeId);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal("application/octet-stream", result.Payload.ContentType);
+    }
+
+    [Fact]
+    public async Task GetSignatureAsync_ShouldReturnFailure_WhenUserNotFound()
+    {
+        var fakeId = _faker.Random.AlphaNumeric(10);
+        var judgeId = _faker.Random.Int(1, 1000);
+
+        _mockUserRepo
+            .Setup(r => r.FindAsync(It.IsAny<Expression<Func<User, bool>>>()))
+            .ReturnsAsync([]);
+
+        var result = await _userService.GetSignatureAsync(fakeId, judgeId);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal("User not found.", result.Errors[0]);
+    }
+
+    [Fact]
+    public async Task GetSignatureAsync_ShouldReturnFailure_WhenSignatureMissing()
+    {
+        var fakeId = _faker.Random.AlphaNumeric(10);
+        var judgeId = _faker.Random.Int(1, 1000);
+        var user = new User
+        {
+            FirstName = _faker.Person.FirstName,
+            LastName = _faker.Person.LastName,
+            Email = _faker.Person.Email,
+            JudgeId = judgeId,
+            Signature = null,
+        };
+
+        _mockUserRepo
+            .Setup(r => r.FindAsync(It.IsAny<Expression<Func<User, bool>>>()))
+            .ReturnsAsync([user]);
+
+        var result = await _userService.GetSignatureAsync(fakeId, judgeId);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal("User does not have signature.", result.Errors[0]);
+    }
+
+    [Fact]
+    public async Task GetInitialsAsync_ShouldReturnImage_WhenInitialsExists()
+    {
+        var fakeId = _faker.Random.AlphaNumeric(10);
+        var judgeId = _faker.Random.Int(1, 1000);
+        var content = new byte[] { 40, 50, 60 };
+        var user = new User
+        {
+            FirstName = _faker.Person.FirstName,
+            LastName = _faker.Person.LastName,
+            Email = _faker.Person.Email,
+            JudgeId = judgeId,
+            Initials = content,
+            InitialsContentType = "image/jpeg",
+        };
+
+        _mockUserRepo
+            .Setup(r => r.FindAsync(It.IsAny<Expression<Func<User, bool>>>()))
+            .ReturnsAsync([user]);
+
+        var result = await _userService.GetInitialsAsync(fakeId, judgeId);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(content, result.Payload.Content);
+        Assert.Equal("image/jpeg", result.Payload.ContentType);
+    }
+
+    [Fact]
+    public async Task GetInitialsAsync_ShouldReturnFailure_WhenInitialsMissing()
+    {
+        var fakeId = _faker.Random.AlphaNumeric(10);
+        var judgeId = _faker.Random.Int(1, 1000);
+        var user = new User
+        {
+            FirstName = _faker.Person.FirstName,
+            LastName = _faker.Person.LastName,
+            Email = _faker.Person.Email,
+            JudgeId = judgeId,
+            Initials = null,
+        };
+
+        _mockUserRepo
+            .Setup(r => r.FindAsync(It.IsAny<Expression<Func<User, bool>>>()))
+            .ReturnsAsync([user]);
+
+        var result = await _userService.GetInitialsAsync(fakeId, judgeId);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal("User does not have initials.", result.Errors[0]);
     }
 }

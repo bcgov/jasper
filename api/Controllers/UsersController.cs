@@ -1,16 +1,19 @@
-﻿using System;
+using System;
 using System.Linq;
-using System.Security.Claims;
 using System.Threading.Tasks;
 using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
-using Scv.Api.Helpers.Extensions;
 using Scv.Api.Infrastructure.Authorization;
-using Scv.Api.Models.AccessControlManagement;
+using Scv.Api.Infrastructure.Validation;
+using Scv.Api.Models;
+using Scv.Api.Processors;
 using Scv.Api.Services;
+using Scv.Core.Helpers.Extensions;
+using Scv.Core.Infrastructure;
 using Scv.Db.Models;
+using Scv.Models.AccessControlManagement;
 
 namespace Scv.Api.Controllers;
 
@@ -21,17 +24,22 @@ public class UsersController(
     IUserService userService,
     IValidator<UserDto> validator,
     IValidator<ReleaseNotesViewedRequestDto> releaseNotesViewedRequestValidator,
-    ILogger<UsersController> logger
+    IValidator<FileUploadRequest> fileUploadRequestValidator,
+    ILogger<UsersController> logger,
+    IFileUploadProcessor fileUploadProcessor
 ) : AccessControlManagementControllerBase<IUserService, UserDto>(userService, validator)
 {
     private readonly IValidator<ReleaseNotesViewedRequestDto> _releaseNotesViewedRequestValidator = releaseNotesViewedRequestValidator;
+    private readonly IValidator<FileUploadRequest> _fileUploadRequestValidator = fileUploadRequestValidator;
+    private readonly ILogger<UsersController> _logger = logger;
+    private readonly IFileUploadProcessor _fileUploadProcessor = fileUploadProcessor;
 
     /// <summary>
     /// Get all active users
     /// </summary>
     /// <returns>Active users</returns>
     [HttpGet]
-    [RequiresPermission(permissions: Permission.LOCK_UNLOCK_USERS)]
+    [RequiresPermission(permissions: Permission.UPDATE_PERMISSIONS_GROUPS)]
     public override Task<IActionResult> GetAll()
     {
         return base.GetAll();
@@ -46,7 +54,7 @@ public class UsersController(
     public async Task<IActionResult> GetMyUser()
     {
         var userId = User.UserId();
-        logger.LogInformation("User Id {UserId}, returning their own user information", userId);
+        _logger.LogInformation("User Id {UserId}, returning their own user information", userId);
         if (string.IsNullOrWhiteSpace(userId))
         {
             return BadRequest("Invalid user. Please contact the JASPER admin.");
@@ -82,8 +90,8 @@ public class UsersController(
         var result = await base.Service.MarkReleaseNotesViewedAsync(userId, request?.Version, DateTime.UtcNow);
         if (!result.Succeeded)
         {
-            var error = result.Errors.FirstOrDefault();
-            if (string.Equals(error, "User not found.", StringComparison.OrdinalIgnoreCase))
+            var error = result.Errors.Count > 0 ? result.Errors[0] : null;
+            if (!string.IsNullOrEmpty(error) && string.Equals(error, "User not found.", StringComparison.OrdinalIgnoreCase))
             {
                 return NotFound(error);
             }
@@ -103,7 +111,7 @@ public class UsersController(
     public async Task<IActionResult> RequestAccess()
     {
         var userId = User.UserId();
-        logger.LogInformation("User Id {UserId}, requested access", userId);
+        _logger.LogInformation("User Id {UserId}, requested access", userId);
         if (string.IsNullOrWhiteSpace(userId))
         {
             return BadRequest("Invalid user. Please contact the JASPER admin.");
@@ -135,5 +143,96 @@ public class UsersController(
         {
             return existingUserResponse;
         }
+    }
+
+    /// <summary>
+    /// Uploads a signature image for the user with the specified ID. The image is scanned for viruses before being stored.
+    /// </summary>
+    /// <param name="id">The ID of the user.</param>
+    /// <param name="request">The file upload request containing the signature image.</param>
+    /// <returns>The result of the upload operation.</returns>
+    [HttpPost]
+    [Route("{id}/signature")]
+    [RequiresPermission(permissions: Permission.UPDATE_PERMISSIONS_GROUPS)]
+    public Task<IActionResult> UploadSignature([FromRoute, ObjectId] string id, [FromForm] FileUploadRequest request)
+        => UploadImageAsync(request, (file, contentType) => base.Service.UploadSignatureAsync(id, file, contentType));
+
+    /// <summary>
+    /// Uploads initials image for the user with the specified ID. The image is scanned for viruses before being stored.
+    /// </summary>
+    /// <param name="id">The ID of the user.</param>
+    /// <param name="request">The file upload request containing the initials image.</param>
+    /// <returns>The result of the upload operation.</returns>
+    [HttpPost]
+    [Route("{id}/initials")]
+    [RequiresPermission(permissions: Permission.UPDATE_PERMISSIONS_GROUPS)]
+    public Task<IActionResult> UploadInitials([FromRoute, ObjectId] string id, [FromForm] FileUploadRequest request)
+        => UploadImageAsync(request, (file, contentType) => base.Service.UploadInitialsAsync(id, file, contentType));
+
+    /// <summary>
+    /// Gets the signature image for the currently logged-in user.
+    /// </summary>
+    /// <returns>The signature image file.</returns>
+    [HttpGet]
+    [Route("me/signature")]
+    public Task<IActionResult> GetMySignature()
+        => GetImageAsync(base.Service.GetSignatureAsync);
+
+    /// <summary>
+    /// Gets the initials image for the currently logged-in user.
+    /// </summary>
+    /// <returns>The initials image file.</returns>
+    [HttpGet]
+    [Route("me/initials")]
+    public Task<IActionResult> GetMyInitials()
+        => GetImageAsync(base.Service.GetInitialsAsync);
+
+    private async Task<IActionResult> UploadImageAsync(
+        FileUploadRequest request,
+        Func<byte[], string, Task<OperationResult>> uploadAsync)
+    {
+        var upload = await _fileUploadProcessor.ValidateAndScanAsync(request, _fileUploadRequestValidator);
+        if (!upload.Succeeded)
+        {
+            return BadRequest(upload.Errors[0]);
+        }
+
+        var result = await uploadAsync(upload.Payload.Content, upload.Payload.ContentType);
+        if (!result.Succeeded)
+        {
+            var error = result.Errors.Count > 0 ? result.Errors[0] : null;
+            if (!string.IsNullOrEmpty(error) && string.Equals(error, "User not found.", StringComparison.OrdinalIgnoreCase))
+            {
+                return NotFound(error);
+            }
+
+            return BadRequest(result.Errors);
+        }
+
+        return Ok(result);
+    }
+
+    private async Task<IActionResult> GetImageAsync(Func<string, int, Task<OperationResult<UserImageDto>>> getAsync)
+    {
+        var userId = User.UserId();
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return BadRequest("Invalid user. Please contact the JASPER admin.");
+        }
+
+        var judgeId = User.JudgeId();
+        if (judgeId <= 0)
+        {
+            return BadRequest("Invalid judge. Please contact the JASPER admin.");
+        }
+
+        var result = await getAsync(userId, judgeId);
+        if (!result.Succeeded)
+        {
+            var error = result.Errors.Count > 0 ? result.Errors[0] : null;
+            return NotFound(error);
+        }
+
+        return File(result.Payload.Content, result.Payload.ContentType);
     }
 }

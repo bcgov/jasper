@@ -7,10 +7,9 @@ using JCCommon.Clients.FileServices;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Configuration;
 using Newtonsoft.Json.Serialization;
-using Scv.Api.Helpers;
-using Scv.Api.Helpers.ContractResolver;
-using Scv.Api.Helpers.Extensions;
-using Scv.Api.Models.Document;
+using Scv.Core.ContractResolver;
+using Scv.Core.Helpers.Extensions;
+using Scv.Models.Document;
 
 namespace Scv.Api.Documents.Strategies;
 
@@ -48,7 +47,25 @@ public class FileStrategy : IDocumentStrategy
             true,
             documentRequest.CorrelationId);
 
+        if (response?.Stream == null)
+        {
+            throw new InvalidOperationException(
+                $"File document response stream is null for DocumentId {documentId}, FileId {documentRequest.FileId}");
+        }
+
+        if (response.Stream.CanSeek)
+        {
+            response.Stream.Position = 0;
+        }
+
         await response.Stream.CopyToAsync(documentResponseStreamCopy);
+        documentResponseStreamCopy.Position = 0;
+
+        if (documentResponseStreamCopy.Length == 0)
+        {
+            throw new InvalidOperationException(
+                $"File document stream is empty for DocumentId {documentId}, FileId {documentRequest.FileId}");
+        }
 
         return documentResponseStreamCopy;
     }

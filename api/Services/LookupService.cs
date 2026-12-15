@@ -5,8 +5,8 @@ using JCCommon.Clients.LookupCodeServices;
 using LazyCache;
 using Microsoft.Extensions.Configuration;
 using Newtonsoft.Json.Serialization;
-using Scv.Api.Helpers;
-using Scv.Api.Helpers.ContractResolver;
+using Scv.Core.ContractResolver;
+using Scv.Core.Helpers.Extensions;
 using CodeLookup = System.Collections.Generic.ICollection<JCCommon.Clients.LookupCodeServices.LookupCode>;
 
 namespace Scv.Api.Services
@@ -305,6 +305,12 @@ namespace Scv.Api.Services
                 .Any(dc => string.Equals(dc.Name, docmClassification, StringComparison.OrdinalIgnoreCase))
                     ? docmClassification
                     : null;
+        }
+
+        public virtual async Task<CodeLookup> GetCriminalBanStatutesAsync()
+        {
+            return await GetDataFromCache(nameof(GetCriminalBanStatutesAsync),
+                () => _lookupClient.CodesCriminalBanstatutesGetAsync());
         }
 
         #endregion Lookup Methods

@@ -2,10 +2,14 @@ using System;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
-using Scv.Api.Helpers;
-using Scv.Api.Models.Order;
+using Microsoft.Extensions.Options;
+using Scv.Api.Infrastructure.Options;
 using Scv.Api.Services;
-using Scv.Api.SignalR;
+using Scv.Api.SignalR.Notifications;
+using Scv.Core.Helpers;
+using Scv.Db.Models;
+using Scv.Models;
+using Scv.Models.Order;
 
 namespace Scv.Api.Jobs;
 
@@ -18,12 +22,14 @@ public class SendOrderNotificationJob(
     IEmailTemplateService emailTemplateService,
     IUserService userService,
     OrderReceivedAckNotification orderReceivedAck,
-    ILogger<SendOrderNotificationJob> logger)
+    ILogger<SendOrderNotificationJob> logger,
+    IOptions<OrderNotificationOptions> options)
 {
     private readonly IJudgeService _judgeService = judgeService;
     private readonly IEmailTemplateService _emailTemplateService = emailTemplateService;
     private readonly IUserService _userService = userService;
     private readonly OrderReceivedAckNotification _orderReceivedAck = orderReceivedAck;
+    private readonly OrderNotificationFilter _notificationFilter = new(options.Value);
     private readonly ILogger<SendOrderNotificationJob> _logger = logger;
 
     public async Task Execute(OrderDto order)
@@ -79,6 +85,14 @@ public class SendOrderNotificationJob(
 
         await _orderReceivedAck.SendAsync(order, databaseUser.Id);
 
+        var rejectedFilter = _notificationFilter.GetRejectedFilter(order.OrderRequest);
+        if (rejectedFilter != null)
+        {
+            _logger.LogInformation("Order for file {FileId} does not match the {Filter} notification filter - skipping email notification",
+                order.OrderRequest?.PhysicalFileId, rejectedFilter);
+            return;
+        }
+
         var judgeEmail = databaseUser.Email;
         if (string.IsNullOrWhiteSpace(judgeEmail))
         {
@@ -86,32 +100,85 @@ public class SendOrderNotificationJob(
             return;
         }
 
+        var effectiveJudgeName = GetEffectiveJudgeName(judge);
+        var formattedJudgeName = effectiveJudgeName == null
+            ? "Judge"
+            : FormatJudgeFullName(effectiveJudgeName);
+
         // Send notification email
         var emailData = new
         {
-            JudgeName = GetJudgeName(judge),
-            LastName = judge.Names?.FirstOrDefault()?.LastName ?? "",
+            JudgeName = formattedJudgeName,
+            LastName = effectiveJudgeName?.LastName ?? "",
             CaseFileNumber = order.OrderRequest?.CourtFileNo,
             ReferralNotes = order.OrderRequest?.Referral?.ReferralNotesTxt,
             ReferredBy = order.OrderRequest?.Referral?.ReferredByName,
             LocationShortname = order.OrderRequest?.CourtLocationDesc,
             LocationName = order.OrderRequest?.CourtLocationDesc,
             Priority = order.OrderRequest?.Referral?.PriorityType,
+            IsPriority = order.OrderRequest?.Referral?.IsPriority,
+            PriorityTypeDesc = order.OrderRequest?.Referral?.PriorityTypeDesc,
             DateReceived = DateTime.UtcNow.ToString("MMMM dd, yyyy"),
         };
 
-        await _emailTemplateService.SendEmailTemplateAsync("Order Received", judgeEmail, emailData);
+        await _emailTemplateService.SendEmailTemplateAsync(EmailTemplate.ORDER_RECEIVED, judgeEmail, emailData);
 
         _logger.LogInformation("Notification sent to judge {JudgeId} for order on file {FileId}",
             judgeId, order.OrderRequest.PhysicalFileId);
     }
 
-    private static string GetJudgeName(Models.Person judge)
+    private static PersonName GetEffectiveJudgeName(Person judge)
     {
-        var latestName = judge.Names?.FirstOrDefault();
-        if (latestName == null)
-            return "Judge";
+        var today = DateTime.Today;
 
-        return $"{latestName.FirstName} {latestName.LastName}".Trim();
+        return judge.Names?
+            .Where(name =>
+            {
+                var effectiveDate = GetNameEffectiveDate(name);
+                var expiryDate = GetNameExpiryDate(name);
+
+                return effectiveDate.HasValue
+                    && effectiveDate.Value.Date < today
+                    && (!expiryDate.HasValue || expiryDate.Value.Date > today);
+            })
+            .OrderByDescending(name => GetNameEffectiveDate(name))
+            .FirstOrDefault();
+    }
+
+    private static string FormatJudgeFullName(PersonName judgeName)
+    {
+        return string.Join(" ", new[] { judgeName.FirstName, judgeName.LastName }
+            .Where(namePart => !string.IsNullOrWhiteSpace(namePart)));
+    }
+
+    private static DateTime? GetNameEffectiveDate(PersonName name)
+    {
+        if (name.EffDate.HasValue)
+        {
+            return name.EffDate.Value;
+        }
+
+        return DateTime.TryParse(name.EffectiveDate, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None, out var effectiveDate)
+            ? effectiveDate
+            : null;
+    }
+
+    private static DateTime? GetNameExpiryDate(PersonName name)
+    {
+        if (name.ExpDate.HasValue)
+        {
+            return name.ExpDate.Value;
+        }
+
+        if (string.IsNullOrWhiteSpace(name.ExpiryDate))
+        {
+            return null;
+        }
+
+        return DateTime.TryParse(name.ExpiryDate, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None, out var expiryDate)
+            ? expiryDate
+            : null;
     }
 }

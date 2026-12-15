@@ -1,0 +1,227 @@
+import type { AnyPDFViewerStrategy } from '@/components/documents/strategies/PDFStrategyFactory';
+import type NutrientViewer from '@nutrient-sdk/viewer';
+import type { Instance } from '@nutrient-sdk/viewer';
+import { ref } from 'vue';
+
+type NutrientViewerApi = typeof NutrientViewer;
+
+interface UseDocumentAnnotationStateOptions {
+  getInstance: () => Instance | undefined;
+  getStrategy: () => AnyPDFViewerStrategy;
+  nutrientViewer: NutrientViewerApi;
+  hasContentEditorSave: () => boolean;
+}
+
+type DocumentChangeOperation = {
+  type?: string;
+};
+
+export interface DisposableAnnotationOperation {
+  dispose(): void | Promise<void>;
+}
+
+export function useDocumentAnnotationState({
+  getInstance,
+  getStrategy,
+  nutrientViewer,
+  hasContentEditorSave,
+}: UseDocumentAnnotationStateOptions) {
+  const canApprove = ref(false);
+  const pendingOperations = new Set<DisposableAnnotationOperation>();
+  let registeredInstance: Instance | undefined;
+  let contentEditorSaveHandler: (() => void) | undefined;
+  let disposePromise: Promise<void> | undefined;
+  let disposed = false;
+
+  const getLoadedInstance = (): Instance => {
+    const instance = getInstance();
+
+    if (!instance) {
+      throw new Error(
+        'Cannot inspect annotations before the viewer is loaded.'
+      );
+    }
+
+    return instance;
+  };
+
+  async function hasImageAnnotation(
+    instance: Instance,
+    pageIndex: number,
+    requiredDescriptions: string[] | undefined
+  ): Promise<boolean> {
+    const annotations = await instance.getAnnotations(pageIndex);
+
+    return (
+      annotations.filter((annotation) => {
+        if (
+          !(annotation instanceof nutrientViewer.Annotations.ImageAnnotation)
+        ) {
+          return false;
+        }
+
+        return (
+          annotation.contentType?.includes('image') &&
+          (!requiredDescriptions ||
+            (annotation.description !== null &&
+              requiredDescriptions.includes(annotation.description)))
+        );
+      }).size > 0
+    );
+  }
+
+  async function checkDocumentForAnnotations(): Promise<boolean> {
+    const instance = getLoadedInstance();
+    const requiredDescriptions =
+      getStrategy().getRequiredApprovalAnnotations?.();
+
+    for (let pageIndex = 0; pageIndex < instance.totalPageCount; pageIndex++) {
+      if (await hasImageAnnotation(instance, pageIndex, requiredDescriptions)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  async function updateCanApprove(): Promise<void> {
+    canApprove.value = await checkDocumentForAnnotations();
+  }
+
+  async function hasUserAnnotations(
+    instance: Instance,
+    pageIndex: number
+  ): Promise<boolean> {
+    const annotations = await instance.getAnnotations(pageIndex);
+
+    return annotations.some(
+      (annotation) =>
+        !(annotation instanceof nutrientViewer.Annotations.WidgetAnnotation) &&
+        !(annotation instanceof nutrientViewer.Annotations.LinkAnnotation)
+    );
+  }
+
+  // Content editor saves are document-wide, so any save counts as touching the appended page.
+  // Returns undefined when the document has no appended page.
+  async function isAppendedPageEdited(): Promise<boolean | undefined> {
+    const instance = getLoadedInstance();
+    const appendedPageIndex = getStrategy().getAppendedPageIndex?.(
+      instance.totalPageCount
+    );
+
+    if (appendedPageIndex === undefined || appendedPageIndex < 1) {
+      return undefined;
+    }
+
+    return (
+      hasContentEditorSave() ||
+      (await hasUserAnnotations(instance, appendedPageIndex))
+    );
+  }
+
+  function handleDocumentChange(operations?: DocumentChangeOperation[]): void {
+    if (
+      operations?.some((operation) => operation.type === 'contentEditorSave')
+    ) {
+      contentEditorSaveHandler?.();
+    }
+  }
+
+  function registerEventListeners(onContentEditorSave: () => void): void {
+    if (disposed) {
+      throw new Error('Cannot register annotation listeners after disposal.');
+    }
+
+    const instance = getLoadedInstance();
+
+    unregisterEventListeners();
+    registeredInstance = instance;
+    contentEditorSaveHandler = onContentEditorSave;
+
+    instance.addEventListener('annotations.create', updateCanApprove);
+    instance.addEventListener('annotations.update', updateCanApprove);
+    instance.addEventListener('annotations.delete', updateCanApprove);
+    instance.addEventListener('document.change', handleDocumentChange);
+  }
+
+  function unregisterEventListeners(): void {
+    if (!registeredInstance) {
+      return;
+    }
+
+    registeredInstance.removeEventListener(
+      'annotations.create',
+      updateCanApprove
+    );
+    registeredInstance.removeEventListener(
+      'annotations.update',
+      updateCanApprove
+    );
+    registeredInstance.removeEventListener(
+      'annotations.delete',
+      updateCanApprove
+    );
+    registeredInstance.removeEventListener(
+      'document.change',
+      handleDocumentChange
+    );
+
+    registeredInstance = undefined;
+    contentEditorSaveHandler = undefined;
+  }
+
+  function trackPendingOperation(
+    operation: DisposableAnnotationOperation
+  ): () => void {
+    if (disposed) {
+      throw new Error('Cannot track an annotation operation after disposal.');
+    }
+
+    pendingOperations.add(operation);
+    return () => pendingOperations.delete(operation);
+  }
+
+  async function dispose(): Promise<void> {
+    if (disposePromise) {
+      return disposePromise;
+    }
+
+    disposed = true;
+    unregisterEventListeners();
+    const operations = [...pendingOperations];
+    pendingOperations.clear();
+
+    disposePromise = (async () => {
+      const results = await Promise.allSettled(
+        operations.map((operation) =>
+          Promise.resolve().then(() => operation.dispose())
+        )
+      );
+      const errors = results
+        .filter(
+          (result): result is PromiseRejectedResult =>
+            result.status === 'rejected'
+        )
+        .map((result) => result.reason);
+
+      if (errors.length > 0) {
+        throw new AggregateError(
+          errors,
+          'Failed to dispose pending annotation operations.'
+        );
+      }
+    })();
+
+    return disposePromise;
+  }
+
+  return {
+    canApprove,
+    dispose,
+    isAppendedPageEdited,
+    registerEventListeners,
+    trackPendingOperation,
+    unregisterEventListeners,
+    updateCanApprove,
+  };
+}

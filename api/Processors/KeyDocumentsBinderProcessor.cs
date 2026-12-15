@@ -24,6 +24,7 @@ public class KeyDocumentsBinderProcessor : BinderProcessorBase
 {
     private readonly FileServicesClient _filesClient;
     private readonly IAppCache _cache;
+    private readonly int _cacheDurationSeconds;
     private readonly ILogger _logger;
     private readonly IMapper _mapper;
     private readonly IDocumentConverter _documentConverter;
@@ -44,6 +45,7 @@ public class KeyDocumentsBinderProcessor : BinderProcessorBase
         _filesClient.JsonSerializerSettings.ContractResolver = new SafeContractResolver { NamingStrategy = new CamelCaseNamingStrategy() };
 
         _cache = cache;
+        _cacheDurationSeconds = int.Parse(configuration.GetNonEmptyValue("Caching:FileExpiryMinutes")) * 60;
         _logger = logger;
         _configuration = configuration;
         _documentConverter = documentConverter;
@@ -121,7 +123,8 @@ public class KeyDocumentsBinderProcessor : BinderProcessorBase
                 null,
                 null,
                 fileId);
-        var fileContentTask = _cache.GetOrAddAsync($"CriminalFileContent-{fileId}-{this.CurrentUser.AgencyCode()}", FileContent);
+        var fileContentTask = _cache.GetOrAddAsync($"CriminalFileContent-{fileId}-{this.CurrentUser.AgencyCode()}", FileContent,
+            DateTimeOffset.UtcNow.AddSeconds(_cacheDurationSeconds));
         var fileContent = await fileContentTask;
 
         var accusedFile = fileContent?.AccusedFile.FirstOrDefault(af => af.MdocJustinNo == fileId && af.PartId == participantId);

@@ -53,7 +53,6 @@ namespace Scv.Api.Services
             _cache = cache;
             _logger = logger;
             var userExpiryMinutes = int.Parse(configuration.GetNonEmptyValue("Caching:UserExpiryMinutes"));
-            _cache.DefaultCachePolicy.DefaultCacheDurationSeconds = userExpiryMinutes * 60;
             _httpContextAccessor = httpContextAccessor;
             _timeProvider = timeProvider ?? TimeProvider.System;
             _freshDuration = TimeSpan.FromMinutes(userExpiryMinutes);

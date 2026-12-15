@@ -11,6 +11,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using MongoDB.Driver;
 using Scv.Db.Contexts;
 using Scv.Db.Models;
 using Scv.Db.Seeders;
@@ -44,11 +45,11 @@ namespace Scv.Api.Services.EF
                  * more dev work but would give us greater flexibility. 
                 */
 
-                // Seed
                 using var scope = this.Services.CreateScope();
                 var context = scope.ServiceProvider.GetRequiredService<JasperDbContext>();
                 var seederFactory = scope.ServiceProvider.GetRequiredService<SeederFactory<JasperDbContext>>();
-                await seederFactory.SeedAsync(context);
+                await InitializeJasperAsync(context, () => scope.ServiceProvider.GetRequiredService<IMongoDatabase>(),
+                    () => seederFactory.SeedAsync(context));
 
                 Logger.LogInformation("JASPER migrations and seeding completed.");
             }
@@ -56,6 +57,12 @@ namespace Scv.Api.Services.EF
             {
                 Logger.LogCritical(ex, "JASPER migrations and seeding failed.");
             }
+        }
+
+        internal async Task InitializeJasperAsync(DbContext context, Func<IMongoDatabase> getDatabase, Func<Task> seedAsync)
+        {
+            await JasperMongoIndexes.ReconcileAsync(context, getDatabase, Logger);
+            await seedAsync();
         }
 
         #endregion JASPER Migrations and Seeds

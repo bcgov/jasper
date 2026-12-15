@@ -19,7 +19,11 @@
     :can-approve="canApprove"
     :review-order="reviewOrder"
   />
-  <div v-show="!loading" ref="pdf-container" class="pdf-container" />
+  <div
+    v-show="!emptyStore && !loadErrorMessage"
+    ref="viewerContainer"
+    class="pdf-container"
+  />
 </template>
 
 <script setup lang="ts">
@@ -29,12 +33,7 @@
   import { OrderReviewStatus } from '@/types/common';
   import { arrayBufferToBase64 } from '@/utils/utils';
   import axios from 'axios';
-  import type {
-    ContentEditing,
-    Instance,
-    StandaloneConfiguration,
-    ToolbarItem,
-  } from '@nutrient-sdk/viewer';
+  import type { ContentEditing, ToolbarItem } from '@nutrient-sdk/viewer';
   import NutrientViewer from '@nutrient-sdk/viewer';
   import {
     computed,
@@ -45,6 +44,8 @@
     ref,
   } from 'vue';
   import { useRoute } from 'vue-router';
+  import { useDocumentAnnotationState } from '@/composables/useDocumentAnnotationState';
+  import { useNutrientViewer } from '@/composables/useNutrientViewer';
   import ReviewModal from './ReviewModal.vue';
   import type { AnyPDFViewerStrategy } from './strategies/PDFStrategyFactory';
   import type {
@@ -68,7 +69,6 @@
   const emptyStore = ref(false);
   const loadErrorMessage = ref('');
   const showReviewModal = ref(false);
-  const canApprove = ref<boolean>(false);
   const sessionId = computed(() => {
     const value = route.query.sessionId;
 
@@ -81,7 +81,6 @@
     throw new Error('Service(s) is undefined.');
   }
 
-  let instance!: Instance;
   let hasContentEditorSave = false;
   let conversionController: AbortController | undefined;
   let isUnmounted = false;
@@ -130,72 +129,38 @@
     return fallback ? { font: fallback, size: fontInfo.fontSize } : undefined;
   };
 
-  const configuration: StandaloneConfiguration = {
-    document: '', // This would be overridden by the actual PDF document when loaded.
-    container: '.pdf-container',
-    licenseKey: commonStore.appInfo?.nutrientFeLicenseKey ?? '',
-    useCDN: true,
-    styleSheets: [`${import.meta.env.BASE_URL}styles/nutrient-toolbar.css`],
-    customFonts: contentEditingFallbackFonts,
-    contentEditingFontMatcher,
-  };
-
-  async function hasImageAnnotation(
-    pageIndex: number,
-    requiredDescriptions: string[] | undefined
-  ) {
-    const annotations = await instance.getAnnotations(pageIndex);
-    return (
-      annotations.filter((a) => {
-        if (!(a instanceof nutrientViewer.Annotations.ImageAnnotation)) {
-          return false;
-        }
-        return (
-          a.contentType?.includes('image') &&
-          (!requiredDescriptions ||
-            (a.description !== null &&
-              requiredDescriptions.includes(a.description)))
-        );
-      }).size > 0
-    );
-  }
-
-  async function checkDocumentForAnnotations() {
-    const requiredDescriptions =
-      props.strategy.getRequiredApprovalAnnotations?.();
-    for (let i = 0; i < instance.totalPageCount; i++) {
-      if (await hasImageAnnotation(i, requiredDescriptions)) return true;
-    }
-    return false;
-  }
-
-  async function updateCanApprove() {
-    canApprove.value = await checkDocumentForAnnotations();
-  }
-
-  async function hasUserAnnotations(pageIndex: number) {
-    const annotations = await instance.getAnnotations(pageIndex);
-    return annotations.some(
-      (a) =>
-        !(a instanceof nutrientViewer.Annotations.WidgetAnnotation) &&
-        !(a instanceof nutrientViewer.Annotations.LinkAnnotation)
-    );
-  }
-
-  // Content editor saves are document-wide, so any save counts as touching the appended page.
-  // Returns undefined when the document has no appended page.
-  async function isAppendedPageEdited(): Promise<boolean | undefined> {
-    const appendedPageIndex = props.strategy.getAppendedPageIndex?.(
-      instance.totalPageCount
-    );
-    if (appendedPageIndex === undefined || appendedPageIndex < 1) {
-      return undefined;
-    }
-
-    return (
-      hasContentEditorSave || (await hasUserAnnotations(appendedPageIndex))
-    );
-  }
+  const viewerLifecycle = useNutrientViewer({
+    nutrientViewer,
+    configuration: {
+      licenseKey: commonStore.appInfo?.nutrientFeLicenseKey ?? '',
+      useCDN: true,
+      styleSheets: [`${import.meta.env.BASE_URL}styles/nutrient-toolbar.css`],
+      customFonts: contentEditingFallbackFonts,
+      contentEditingFontMatcher,
+    },
+  });
+  const {
+    dispose: disposeViewer,
+    getInstance,
+    loadViewer,
+    registerDisposer,
+    requireInstance,
+    viewerContainer,
+  } = viewerLifecycle;
+  const annotationState = useDocumentAnnotationState({
+    getInstance,
+    getStrategy: () => props.strategy,
+    nutrientViewer,
+    hasContentEditorSave: () => hasContentEditorSave,
+  });
+  const {
+    canApprove,
+    dispose: disposeAnnotationState,
+    isAppendedPageEdited,
+    registerEventListeners,
+    updateCanApprove,
+  } = annotationState;
+  registerDisposer(disposeAnnotationState);
 
   const loadNutrient = async () => {
     loading.value = true;
@@ -218,11 +183,6 @@
         conversionController.signal
       );
 
-      // Recommended to preload the worker for better performance.
-      void nutrientViewer.preloadWorker(configuration).catch((error) => {
-        console.warn('Nutrient worker preload failed:', error);
-      });
-
       const [apiResponse] = await Promise.all([
         pdfPromise,
         props.strategy.initialize?.(),
@@ -230,14 +190,12 @@
 
       if (isUnmounted) return;
 
-      loading.value = false;
-
       const base64Pdf = props.strategy.extractBase64PDF(apiResponse);
 
-      instance = await nutrientViewer.load({
-        ...configuration,
-        document: `data:application/pdf;base64,${base64Pdf}`,
-      });
+      const instance = await loadViewer(
+        `data:application/pdf;base64,${base64Pdf}`
+      );
+      if (!instance) return;
 
       // Default the built-in line tool's stroke color to red instead of blue.
       instance.setAnnotationPresets((presets) => ({
@@ -263,26 +221,21 @@
 
       addCustomToolbarItems(rawData);
 
-      // Listen for annotation changes to update canApprove
-      instance.addEventListener('annotations.create', updateCanApprove);
-      instance.addEventListener('annotations.update', updateCanApprove);
-      instance.addEventListener('annotations.delete', updateCanApprove);
-      instance.addEventListener('document.change', (operations) => {
-        if (operations?.some((o) => o.type === 'contentEditorSave')) {
-          hasContentEditorSave = true;
+      registerEventListeners(() => {
+        hasContentEditorSave = true;
 
-          // Saving a content edit resets the sidebar to the PDF's raw embedded outline; reapply ours.
-          void applyDocumentOutline(rawData, apiResponse).catch((error) => {
-            console.warn(
-              'Failed to reapply document outline after content editing save:',
-              error
-            );
-          });
-        }
+        // Saving a content edit resets the sidebar to the PDF's raw embedded outline; reapply ours.
+        void applyDocumentOutline(rawData, apiResponse).catch((error) => {
+          console.warn(
+            'Failed to reapply document outline after content editing save:',
+            error
+          );
+        });
       });
 
       // Check if document can be approved initially
       await updateCanApprove();
+      loading.value = false;
     } catch (error) {
       if (isUnmounted || axios.isCancel(error)) return;
       console.error('Error loading PDF:', error);
@@ -306,6 +259,8 @@
     rawData: unknown,
     apiResponse: unknown
   ): Promise<void> => {
+    const instance = requireInstance();
+
     if (supportsEmbeddedOutline(props.strategy)) {
       const outline = props.strategy.createOutlineWithEmbeddedOutline(
         rawData,
@@ -427,6 +382,8 @@
   };
 
   const getEmbeddedOutline = async (): Promise<OutlineItem[] | undefined> => {
+    const instance = requireInstance();
+
     if (typeof instance.getDocumentOutline !== 'function') {
       console.warn(
         'Embedded outline API is unavailable; continuing without embedded outline.'
@@ -513,6 +470,7 @@
         orderReview.status === OrderReviewStatus.OrderMade) &&
       !orderReview.supportingDocumentData
     ) {
+      const instance = requireInstance();
       const arrayBuffer = await instance.exportPDF({ flatten: true });
       orderReview.documentData = arrayBufferToBase64(arrayBuffer);
       orderReview.isAppendedPageDirty = await isAppendedPageEdited();
@@ -521,6 +479,7 @@
   };
 
   const addCustomToolbarItems = (rawData: unknown) => {
+    const instance = requireInstance();
     const context: PDFViewerToolbarContext = {
       instance,
       nutrientViewer,
@@ -542,18 +501,22 @@
   };
 
   onMounted(() => {
-    loadNutrient();
+    void loadNutrient();
   });
 
   onUnmounted(() => {
     isUnmounted = true;
     conversionController?.abort();
-    if (instance) {
-      nutrientViewer.unload(instance);
-    }
-    if (props.strategy.cleanup) {
-      props.strategy.cleanup(sessionId.value);
-    }
+    const strategy = props.strategy;
+    const currentSessionId = sessionId.value;
+
+    void disposeViewer()
+      .catch((error) => {
+        console.error('Error disposing PDF viewer:', error);
+      })
+      .finally(() => {
+        strategy.cleanup?.(currentSessionId);
+      });
   });
 
   const arrangeToolbarItems = (allItems: ToolbarItem[]): ToolbarItem[] => {
@@ -600,6 +563,7 @@
 
 <style scoped>
   .pdf-container {
+    width: 100%;
     height: 90vh;
   }
   .v-skeleton-loader {

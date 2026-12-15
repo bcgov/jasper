@@ -1,8 +1,10 @@
 import FileViewer from '@/components/documents/FileViewer.vue';
+import { useDocumentAnnotationState } from '@/composables/useDocumentAnnotationState';
 import { useCommonStore } from '@/stores';
 import { CustomAPIError } from '@/types/ApiResponse';
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { toRaw } from 'vue';
 import {
   createMemoryHistory,
   createRouter,
@@ -11,8 +13,30 @@ import {
 } from 'vue-router';
 
 const nutrientViewerMock = vi.hoisted(() => ({}) as any);
+const annotationStateMocks = vi.hoisted(() => ({
+  dispose: vi.fn(),
+  registerEventListeners: vi.fn(),
+  unregisterEventListeners: vi.fn(),
+  updateCanApprove: vi.fn(),
+  isAppendedPageEdited: vi.fn(),
+}));
 
 vi.mock('@nutrient-sdk/viewer', () => ({ default: nutrientViewerMock }));
+
+vi.mock('@/composables/useDocumentAnnotationState', async () => {
+  const { ref } = await vi.importActual<typeof import('vue')>('vue');
+
+  return {
+    useDocumentAnnotationState: vi.fn(() => ({
+      canApprove: ref(false),
+      dispose: annotationStateMocks.dispose,
+      registerEventListeners: annotationStateMocks.registerEventListeners,
+      unregisterEventListeners: annotationStateMocks.unregisterEventListeners,
+      updateCanApprove: annotationStateMocks.updateCanApprove,
+      isAppendedPageEdited: annotationStateMocks.isAppendedPageEdited,
+    })),
+  };
+});
 
 vi.mock('@/stores', () => ({
   useCommonStore: vi.fn(),
@@ -27,6 +51,7 @@ vi.mock('@/components/documents/ReviewModal.vue', () => ({
 }));
 
 const mockedUseCommonStore = vi.mocked(useCommonStore);
+const mockedUseDocumentAnnotationState = vi.mocked(useDocumentAnnotationState);
 
 const routes: RouteRecordRaw[] = [
   {
@@ -121,6 +146,15 @@ describe('FileViewer.vue', () => {
     mockInstance.totalPageCount = 0;
     mockInstance.getDocumentOutline.mockReset();
     mockInstance.getDocumentOutline.mockResolvedValue([]);
+    mockedUseDocumentAnnotationState.mockClear();
+    annotationStateMocks.dispose.mockReset();
+    annotationStateMocks.dispose.mockResolvedValue(undefined);
+    annotationStateMocks.updateCanApprove.mockReset();
+    annotationStateMocks.updateCanApprove.mockResolvedValue(undefined);
+    annotationStateMocks.registerEventListeners.mockReset();
+    annotationStateMocks.unregisterEventListeners.mockReset();
+    annotationStateMocks.isAppendedPageEdited.mockReset();
+    annotationStateMocks.isAppendedPageEdited.mockResolvedValue(undefined);
     warnSpy.mockClear();
     errorSpy.mockClear();
     toolbarItems = [];
@@ -172,7 +206,7 @@ describe('FileViewer.vue', () => {
       cleanup: vi.fn(),
     };
 
-    await mountViewer(strategy);
+    const wrapper = await mountViewer(strategy);
 
     expect(mockInstance.setDocumentOutline).toHaveBeenCalledWith([]);
     expect(mockInstance.setViewState).toHaveBeenCalled();
@@ -198,6 +232,7 @@ describe('FileViewer.vue', () => {
       sessionId: 'session-a',
     });
     firstWrapper.unmount();
+    await flushPromises();
 
     expect(firstStrategy.hasData).toHaveBeenCalledOnce();
     expect(firstStrategy.getRawData).toHaveBeenCalledOnce();
@@ -229,6 +264,7 @@ describe('FileViewer.vue', () => {
       sessionId: 'session-b',
     });
     secondWrapper.unmount();
+    await flushPromises();
 
     expect(secondStrategy.hasData).toHaveBeenCalledOnce();
     expect(secondStrategy.getRawData).toHaveBeenCalledOnce();
@@ -691,92 +727,60 @@ describe('FileViewer.vue', () => {
     });
   });
 
-  it('can approve when a required approval annotation is present', async () => {
-    mockInstance.totalPageCount = 1;
-    mockInstance.getAnnotations.mockResolvedValue({
-      filter: (predicate: (annotation: unknown) => boolean) => ({
-        size: [
-          new nutrientViewerMock.Annotations.ImageAnnotation({
-            contentType: 'image/png',
-            description: 'Signature',
-          }),
-        ].filter(predicate).length,
-      }),
+  it('uses the mounted container and disposes annotation state before unload', async () => {
+    const strategy = createBaseStrategy([{ fileName: 'doc.pdf' }]);
+    const disposalOrder: string[] = [];
+    annotationStateMocks.dispose.mockImplementation(async () => {
+      disposalOrder.push('annotations');
     });
-
-    const strategy = createBaseStrategy([{ fileName: 'doc.pdf' }], {
-      getRequiredApprovalAnnotations: () => ['Signature'],
+    nutrientViewerMock.unload.mockImplementation(async () => {
+      disposalOrder.push('viewer');
     });
 
     const wrapper = await mountViewer(strategy);
 
-    expect(
-      wrapper.findComponent({ name: 'ReviewModal' }).props('canApprove')
-    ).toBe(true);
+    expect(mockedUseDocumentAnnotationState).toHaveBeenCalledTimes(1);
+    const options = mockedUseDocumentAnnotationState.mock.calls[0][0];
+    expect(options.getInstance()).toBe(mockInstance);
+    // Props wrap the strategy in a reactive proxy
+    expect(toRaw(options.getStrategy())).toBe(strategy);
+    expect(options.nutrientViewer).toBe(nutrientViewerMock);
+    expect(options.hasContentEditorSave()).toBe(false);
+    expect(nutrientViewerMock.load.mock.calls[0][0].container).toBe(
+      wrapper.find('.pdf-container').element
+    );
+    expect(annotationStateMocks.updateCanApprove).toHaveBeenCalledTimes(1);
+    expect(annotationStateMocks.registerEventListeners).toHaveBeenCalledTimes(
+      1
+    );
+    expect(annotationStateMocks.registerEventListeners).toHaveBeenCalledWith(
+      expect.any(Function)
+    );
+
+    wrapper.unmount();
+    await flushPromises();
+
+    expect(annotationStateMocks.dispose).toHaveBeenCalledTimes(1);
+    expect(nutrientViewerMock.unload).toHaveBeenCalledWith(mockInstance);
+    expect(disposalOrder).toEqual(['annotations', 'viewer']);
   });
 
-  it('cannot approve when the annotation does not match a required description', async () => {
-    mockInstance.totalPageCount = 1;
-    mockInstance.getAnnotations.mockResolvedValue({
-      filter: (predicate: (annotation: unknown) => boolean) => ({
-        size: [
-          new nutrientViewerMock.Annotations.ImageAnnotation({
-            contentType: 'image/png',
-            description: 'Initials',
-          }),
-        ].filter(predicate).length,
-      }),
-    });
-
-    const strategy = createBaseStrategy([{ fileName: 'doc.pdf' }], {
-      getRequiredApprovalAnnotations: () => ['Signature'],
-    });
-
-    const wrapper = await mountViewer(strategy);
-
-    expect(
-      wrapper.findComponent({ name: 'ReviewModal' }).props('canApprove')
-    ).toBe(false);
-  });
-
-  it('can approve on any image annotation when no descriptions are required', async () => {
-    mockInstance.totalPageCount = 1;
-    mockInstance.getAnnotations.mockResolvedValue({
-      filter: (predicate: (annotation: unknown) => boolean) => ({
-        size: [
-          new nutrientViewerMock.Annotations.ImageAnnotation({
-            contentType: 'image/png',
-            description: 'Anything',
-          }),
-        ].filter(predicate).length,
-      }),
-    });
-
+  it('keeps the viewer container measurable while the SDK is loading', async () => {
+    let resolveViewer!: (instance: typeof mockInstance) => void;
+    nutrientViewerMock.load.mockReturnValue(
+      new Promise((resolve) => {
+        resolveViewer = resolve;
+      })
+    );
     const strategy = createBaseStrategy([{ fileName: 'doc.pdf' }]);
 
     const wrapper = await mountViewer(strategy);
+    const container = wrapper.find('.pdf-container').element as HTMLElement;
 
-    expect(
-      wrapper.findComponent({ name: 'ReviewModal' }).props('canApprove')
-    ).toBe(true);
-  });
+    expect(container.style.display).not.toBe('none');
 
-  it('registers annotation change listeners to refresh the approval state', async () => {
-    const strategy = createBaseStrategy([{ fileName: 'doc.pdf' }]);
-
-    await mountViewer(strategy);
-
-    expect(mockInstance.addEventListener).toHaveBeenCalledWith(
-      'annotations.create',
-      expect.any(Function)
-    );
-    expect(mockInstance.addEventListener).toHaveBeenCalledWith(
-      'annotations.update',
-      expect.any(Function)
-    );
-    expect(mockInstance.addEventListener).toHaveBeenCalledWith(
-      'annotations.delete',
-      expect.any(Function)
-    );
+    resolveViewer(mockInstance);
+    await flushPromises();
+    wrapper.unmount();
   });
 });

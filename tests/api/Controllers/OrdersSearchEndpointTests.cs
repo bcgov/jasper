@@ -12,6 +12,8 @@ using CsvHelper;
 using FluentValidation;
 using JCCommon.Clients.LookupCodeServices;
 using LazyCache;
+using Mapster;
+using MapsterMapper;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Builder;
@@ -28,6 +30,7 @@ using Newtonsoft.Json.Serialization;
 using Scv.Api.Controllers;
 using Scv.Api.Infrastructure.Authentication;
 using Scv.Api.Infrastructure.Authorization;
+using Scv.Api.Infrastructure.Mappings;
 using Scv.Api.Infrastructure.Middleware;
 using Scv.Api.Models;
 using Scv.Api.Processors;
@@ -49,8 +52,87 @@ public sealed class OrdersSearchEndpointTests
     private const string SearchPath = "/api/orders/search";
     private const string JudgesPath = "/api/orders/search/judges";
     private const string ExportPath = "/api/orders/search/export";
+    private const string AdminDetailsPath = "/api/orders/admin/";
     private const string CodesPath = "/api/codes/orders/";
     private const int CurrentJudge = 7;
+
+    [Theory]
+    [InlineData(null, StatusCodes.Status401Unauthorized)]
+    [InlineData(CsoPolicies.AuthenticationScheme, StatusCodes.Status401Unauthorized, Permission.VIEW_ORDER_ADMIN_DETAILS)]
+    [InlineData(SiteMinderAuthenticationHandler.SiteMinder, StatusCodes.Status403Forbidden)]
+    [InlineData(SiteMinderAuthenticationHandler.SiteMinder, StatusCodes.Status403Forbidden, Permission.SEARCH_ORDERS)]
+    [InlineData(OpenIdConnectDefaults.AuthenticationScheme, StatusCodes.Status403Forbidden, Permission.VIEW_ORDERS_DASHBOARD)]
+    [InlineData(SiteMinderAuthenticationHandler.SiteMinder, StatusCodes.Status403Forbidden, Permission.EXPORT_ORDERS,
+        Permission.VIEW_OTHER_JUDGE_SCHEDULE, Permission.REASSIGN_ORDERS, Permission.DELETE_ORDERS)]
+    public async Task AdministrativeDetailsRequireTheDedicatedPermissionAndProviderAuthentication(
+        string? scheme, int expectedStatus, params string[] permissions)
+    {
+        await using var api = new OrdersEndpoint();
+        var principal = scheme is null ? null : User(scheme, permissions);
+
+        Assert.Equal(expectedStatus, (await api.GetAsync(AdminDetailsPath + OrderId, principal)).Status);
+        api.Repository.VerifyNoOtherCalls();
+        api.Legacy.VerifyNoOtherCalls();
+        api.Judges.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(SiteMinderAuthenticationHandler.SiteMinder, OrderStatus.OrderMade)]
+    [InlineData(OpenIdConnectDefaults.AuthenticationScheme, (OrderStatus)99)]
+    public async Task AdministrativeDetailsUseOnlyTheMongoIdAndAllowHistoricalOrders(string scheme, OrderStatus status)
+    {
+        await using var api = new OrdersEndpoint();
+        using var cancellation = new CancellationTokenSource();
+        var principal = User(scheme, Permission.VIEW_ORDER_ADMIN_DETAILS);
+        var received = new DateTime(2026, 1, 16, 7, 0, 0, DateTimeKind.Utc);
+        api.Repository.Setup(repository => repository.GetByIdAsync(OrderId, cancellation.Token))
+            .ReturnsAsync(Record(12, "Historical judge", received) with
+            {
+                Status = status,
+                PriorityCode = "OTHR",
+                UpdatedUtc = received.AddMinutes(1),
+                ProcessedUtc = received.AddMinutes(2)
+            });
+
+        var response = await api.GetAsync(AdminDetailsPath + OrderId, principal, $"?judgeId={CurrentJudge}", cancellation.Token);
+
+        Assert.Equal(StatusCodes.Status200OK, response.Status);
+        Assert.Contains("no-store", response.CacheControl);
+        using var json = JsonDocument.Parse(response.Body);
+        var details = json.RootElement;
+        Assert.Equal(15, details.EnumerateObject().Count());
+        Assert.Equal(OrderId, details.GetProperty("orderId").GetString());
+        Assert.Equal(12, details.GetProperty("judgeId").GetInt32());
+        Assert.Equal("Historical judge", details.GetProperty("judgeName").GetString());
+        var serializedStatus = details.GetProperty("status");
+        if (status == OrderStatus.OrderMade)
+        {
+            Assert.Equal("OrderMade", serializedStatus.GetString());
+        }
+        else
+        {
+            Assert.Equal((int)status, serializedStatus.GetInt32());
+        }
+        Assert.False(details.TryGetProperty("persistedJudgeName", out _));
+        api.Repository.VerifyAll();
+        api.Repository.VerifyNoOtherCalls();
+        api.Legacy.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task AdministrativeDetailsDistinguishInvalidAndMissingIds()
+    {
+        await using var api = new OrdersEndpoint();
+        var principal = User(SiteMinderAuthenticationHandler.SiteMinder, Permission.VIEW_ORDER_ADMIN_DETAILS);
+        api.Repository.Setup(repository => repository.GetByIdAsync(OrderId, CancellationToken.None))
+            .ReturnsAsync((OrderSearchRecord?)null);
+
+        Assert.Equal(StatusCodes.Status400BadRequest, (await api.GetAsync(AdminDetailsPath + "invalid-id", principal)).Status);
+        Assert.Equal(StatusCodes.Status404NotFound, (await api.GetAsync(AdminDetailsPath + OrderId, principal)).Status);
+        api.Repository.Verify(repository => repository.GetByIdAsync(OrderId, CancellationToken.None), Times.Once);
+        api.Repository.VerifyNoOtherCalls();
+        api.Judges.VerifyNoOtherCalls();
+    }
 
     [Theory]
     [InlineData(null, StatusCodes.Status401Unauthorized)]
@@ -267,8 +349,14 @@ public sealed class OrdersSearchEndpointTests
         using var cancellation = new CancellationTokenSource();
         var expected = new OrderSearchCriteria
         {
-            OrderId = OrderId, PackageNumber = 40, JudgeId = 12, OrderTypeCode = "PSM", PriorityCode = "",
-            Status = OrderStatus.Unapproved, SubmitStatus = SubmitStatus.Pending, Signed = false,
+            OrderId = OrderId,
+            PackageNumber = 40,
+            JudgeId = 12,
+            OrderTypeCode = "PSM",
+            PriorityCode = "",
+            Status = OrderStatus.Unapproved,
+            SubmitStatus = SubmitStatus.Pending,
+            Signed = false,
             ReceivedFromUtc = new DateTime(2026, 7, 2, 7, 0, 0, DateTimeKind.Utc),
             ReceivedToUtcExclusive = new DateTime(2026, 7, 3, 7, 0, 0, DateTimeKind.Utc)
         };
@@ -443,6 +531,9 @@ public sealed class OrdersSearchEndpointTests
                 .AddScheme<AuthenticationSchemeOptions, RequestAuthenticationHandler>(SiteMinderAuthenticationHandler.SiteMinder, _ => { })
                 .AddScheme<AuthenticationSchemeOptions, RequestAuthenticationHandler>(OpenIdConnectDefaults.AuthenticationScheme, _ => { })
                 .AddScheme<AuthenticationSchemeOptions, RequestAuthenticationHandler>(CsoPolicies.AuthenticationScheme, _ => { });
+            var mappingConfig = new TypeAdapterConfig();
+            OrderMapping.Register(mappingConfig);
+            builder.Services.AddScoped<IMapper>(_ => new Mapper(mappingConfig));
             builder.Services.AddScoped<IOrderReportingService, OrderReportingService>();
             builder.Services.AddSingleton(Repository.Object);
             builder.Services.AddSingleton(Legacy.Object);

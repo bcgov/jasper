@@ -1,5 +1,6 @@
 import { Order, OrderReview } from '@/types';
 import type {
+  OrderAdminDetailsResponse,
   OrderSearchCriteria,
   OrderSearchJudgesResponse,
   OrderSearchPageOptions,
@@ -32,6 +33,17 @@ export class OrderService extends ServiceBase {
   getOrder(orderId: string, judgeId: number | null): Promise<Order> {
     return this.httpService.get<Order>(
       `api/orders/${orderId}?judgeId=${judgeId ?? ''}`
+    );
+  }
+
+  getOrderAdminDetails(
+    orderId: string,
+    signal?: AbortSignal
+  ): Promise<OrderAdminDetailsResponse> {
+    return this.httpService.get<OrderAdminDetailsResponse>(
+      `${this.baseUrl}/admin/${encodeURIComponent(orderId)}`,
+      {},
+      { signal, suppressErrorNotification: true }
     );
   }
 

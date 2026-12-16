@@ -16,6 +16,8 @@ namespace Scv.Db.Repositories;
 
 public interface IOrderQueryRepository
 {
+    Task<OrderSearchRecord?> GetByIdAsync(string id, CancellationToken cancellationToken = default);
+
     Task<OrderSearchPage> SearchAsync(OrderSearchCriteria criteria, int offset, int pageSize,
         OrderSearchSortField sortField = OrderSearchSortField.Received, bool descending = true,
         CancellationToken cancellationToken = default);
@@ -29,6 +31,17 @@ public interface IOrderQueryRepository
 
 public sealed class OrderQueryRepository(JasperDbContext context) : IOrderQueryRepository
 {
+    public async Task<OrderSearchRecord?> GetByIdAsync(string id, CancellationToken cancellationToken = default)
+    {
+        var match = context.Orders.AsNoTracking().Where(order => order.Id == id).Take(1);
+        await foreach (var record in ReadRecordsAsync(match, cancellationToken))
+        {
+            return record;
+        }
+
+        return null;
+    }
+
     public async Task<OrderSearchPage> SearchAsync(OrderSearchCriteria criteria, int offset, int pageSize,
         OrderSearchSortField sortField = OrderSearchSortField.Received, bool descending = true,
         CancellationToken cancellationToken = default)

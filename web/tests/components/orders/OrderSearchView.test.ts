@@ -16,6 +16,7 @@ import type {
 import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createMemoryHistory, createRouter, type Router } from 'vue-router';
 import { createVuetify } from 'vuetify';
 import {
   VAlert,
@@ -63,7 +64,10 @@ const response = (orderId = firstId): OrderSearchResponse => ({
   totalCount: 128,
 });
 
-function mountView(permissions: string[] = [PERMISSIONS.SEARCH_ORDERS]) {
+function mountView(
+  permissions: string[] = [PERMISSIONS.SEARCH_ORDERS],
+  router?: Router
+) {
   const pinia = createPinia();
   const store = useCommonStore(pinia);
   store.userInfo = { judgeId: 777, permissions } as UserInfo;
@@ -87,7 +91,7 @@ function mountView(permissions: string[] = [PERMISSIONS.SEARCH_ORDERS]) {
   });
   const wrapper = mount(OrderSearchView, {
     global: {
-      plugins: [pinia, vuetify],
+      plugins: router ? [pinia, vuetify, router] : [pinia, vuetify],
       provide: { orderService: service, lookupService },
       stubs: { Banner: true },
     },
@@ -173,6 +177,48 @@ afterEach(() => {
 });
 
 describe('OrderSearchView', () => {
+  it('links order IDs in a new tab only while the user has details permission', async () => {
+    const router = createRouter({
+      history: createMemoryHistory('/jasper/'),
+      routes: [
+        { path: '/order-search', name: 'OrderSearch', component: {} },
+        {
+          path: '/order-search/:orderId',
+          name: 'OrderAdminDetails',
+          component: {},
+        },
+      ],
+    });
+    await router.push({ name: 'OrderSearch' });
+    const { wrapper, store } = mountView(
+      [PERMISSIONS.SEARCH_ORDERS, PERMISSIONS.VIEW_ORDER_ADMIN_DETAILS],
+      router
+    );
+    await wrapper.get('input[type="text"]').setValue(firstId);
+    await submit(wrapper);
+    await flushPromises();
+
+    const link = wrapper.get('tbody a.order-search-wrap');
+    expect(link.text()).toBe(firstId);
+    expect(link.attributes()).toMatchObject({
+      href: `/jasper/order-search/${firstId}`,
+      target: '_blank',
+      rel: 'noopener',
+    });
+    wrapper.element.addEventListener('click', (event) => event.preventDefault(), {
+      once: true,
+    });
+    await link.trigger('click');
+    expect(router.currentRoute.value.name).toBe('OrderSearch');
+    expect(service.searchOrders).toHaveBeenCalledOnce();
+
+    store.userInfo!.permissions = [PERMISSIONS.SEARCH_ORDERS];
+    await flushPromises();
+    expect(wrapper.find('tbody a').exists()).toBe(false);
+    expect(wrapper.get('tbody span.order-search-wrap').text()).toBe(firstId);
+    expect(service.searchOrders).toHaveBeenCalledOnce();
+  });
+
   it('loads judge options independently of an unrestricted search', async () => {
     const judges = Promise.withResolvers<OrderSearchJudgesResponse>();
     service.getOrderSearchJudges.mockReturnValueOnce(judges.promise);

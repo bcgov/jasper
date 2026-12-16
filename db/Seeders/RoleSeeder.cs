@@ -118,6 +118,9 @@ public class RoleSeeder(ILogger<RoleSeeder> logger) : SeederBase<JasperDbContext
             Permission.VIEW_VACATION_PAYOUT,
             Permission.SEARCH_ORDERS,
             Permission.EXPORT_ORDERS,
+            Permission.VIEW_ORDER_ADMIN_DETAILS,
+            Permission.REASSIGN_ORDERS,
+            Permission.DELETE_ORDERS,
         ];
     }
 
@@ -413,6 +416,7 @@ public class RoleSeeder(ILogger<RoleSeeder> logger) : SeederBase<JasperDbContext
             Permission.VIEW_TRANSITORY_DOCUMENTS,
             Permission.LIST_TRANSITORY_DOCUMENTS,
             Permission.VIEW_ORDERS_DASHBOARD,
+            Permission.VIEW_ORDER_ADMIN_DETAILS,
             Permission.USE_ENHANCED_COURT_LOCATION
         ];
     }

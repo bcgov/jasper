@@ -9,6 +9,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using CsvHelper;
+using MapsterMapper;
 using Microsoft.Extensions.Logging;
 using MongoDB.Bson;
 using PCSSCommon.Models;
@@ -21,6 +22,7 @@ namespace Scv.Api.Services;
 
 public interface IOrderReportingService
 {
+    Task<OrderAdminDetailsResponse?> GetOrderDetailsAsync(string orderId, CancellationToken cancellationToken);
     Task<OrderSearchResponse> SearchAsync(OrderSearchRequest request, CancellationToken cancellationToken);
     Task<Stream> ExportAsync(OrderSearchRequest request, CancellationToken cancellationToken);
     Task<OrderSearchJudgesResponse> GetSearchJudgesAsync(CancellationToken cancellationToken);
@@ -29,6 +31,7 @@ public interface IOrderReportingService
 public sealed class OrderReportingService(
     IOrderQueryRepository repository,
     IJudgeService judgeService,
+    IMapper mapper,
     ILogger<OrderReportingService> logger) : IOrderReportingService
 {
     private const string FormulaTriggers = "=+-@\t\r\n";
@@ -43,6 +46,22 @@ public sealed class OrderReportingService(
         InjectionCharacters = FormulaTriggers,
         InjectionEscape = FormulaEscape
     };
+
+    public async Task<OrderAdminDetailsResponse?> GetOrderDetailsAsync(string orderId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var record = await repository.GetByIdAsync(ObjectId.Parse(orderId).ToString(), cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (record is null)
+        {
+            return null;
+        }
+
+        var judgeNames = BuildJudgeNameLookup(await GetJudgesAsync().WaitAsync(cancellationToken));
+        cancellationToken.ThrowIfCancellationRequested();
+        var judgeName = ResolveJudgeName(judgeNames, record.JudgeId, record.PersistedJudgeName);
+        return mapper.Map<OrderAdminDetailsResponse>(record) with { JudgeName = judgeName };
+    }
 
     public async Task<OrderSearchResponse> SearchAsync(OrderSearchRequest request, CancellationToken cancellationToken)
     {

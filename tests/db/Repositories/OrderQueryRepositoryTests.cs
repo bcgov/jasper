@@ -23,6 +23,35 @@ public sealed class OrderQueryRepositoryTests : OrderQueryMongoTest
         "StyleOfCause", "CourtLocationDesc"];
 
     [OrderQueryMongoFact]
+    public async Task GetByIdUsesOnlyTheMongoIdAndProjectsReportingFields()
+    {
+        await Orders.InsertManyAsync([
+            SyntheticOrder(1, Lower),
+            SyntheticOrder(2, Lower, judge: 22, signed: true, status: OrderStatus.OrderMade),
+            new BsonDocument("_id", ObjectId.Parse(IdText(3)))
+        ]);
+
+        var order = await Repository.GetByIdAsync(IdText(2));
+        Assert.Equal(new OrderSearchRecord(IdText(2), 42, 22, "Filler", "PFM", "OTHR", OrderStatus.OrderMade,
+            SubmitStatus.Pending, true, Lower, Lower.AddMinutes(10), Lower.AddMinutes(20), "SYNTHETIC-2", "Style 2",
+            "Synthetic court"), order);
+        Assert.Equal(new OrderSearchRecord(IdText(3), null, null, null, null, null, null, null, null, null, null,
+            null, null, null, null), await Repository.GetByIdAsync(IdText(3)));
+        Assert.Null(await Repository.GetByIdAsync(IdText(4)));
+
+        Assert.Equal(3, OrderAggregates.Count);
+        Assert.All(OrderAggregates, query =>
+        {
+            AssertPipeline(query, "$match", "$limit", "$project");
+            Assert.DoesNotContain(query["pipeline"].AsBsonArray, stage =>
+                stage.AsBsonDocument.Contains("$sort") || stage.AsBsonDocument.Contains("$skip")
+                    || stage.AsBsonDocument.Contains("$count"));
+        });
+        AssertWireFields(ReportFields, "_v");
+        Assert.Empty(Context.ChangeTracker.Entries());
+    }
+
+    [OrderQueryMongoFact]
     public async Task SearchProjectsMetadataAndKeepsOrdersWithMissingValues()
     {
         await SeedAsync();

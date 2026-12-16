@@ -46,6 +46,14 @@ export interface OrderSearchResponse {
   totalCount: number;
 }
 
+export interface OrderAdminDetailsResponse extends OrderSearchRow {
+  updatedUtc?: string | null;
+  processedUtc?: string | null;
+  fileNumber?: string | null;
+  styleOfCause?: string | null;
+  location?: string | null;
+}
+
 export interface OrderSearchJudgesResponse {
   assignedJudges: {
     judgeId: number;

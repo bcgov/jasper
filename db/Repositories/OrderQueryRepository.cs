@@ -132,6 +132,8 @@ public sealed class OrderQueryRepository(JasperDbContext context) : IOrderQueryR
             OrderSearchSortField.Status => By(order => order.Status),
             OrderSearchSortField.SubmitStatus => By(order => order.SubmitStatus),
             OrderSearchSortField.Signed => By(order => order.Signed),
+            OrderSearchSortField.OrderType => By(order => order.OrderRequest.Referral.CourtListTypeCd),
+            OrderSearchSortField.Priority => By(order => order.OrderRequest.Referral.PriorityType),
             _ => throw new ArgumentOutOfRangeException(nameof(field), field, null)
         };
 

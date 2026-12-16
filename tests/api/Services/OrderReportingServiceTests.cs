@@ -170,7 +170,7 @@ public sealed class OrderReportingServiceTests
             new PersonSearchItem { PersonId = 9, FullName = "PCSS only" }
         });
 
-        var result = await _service.GetFiltersAsync(cancellation.Token);
+        var result = await _service.GetSearchJudgesAsync(cancellation.Token);
 
         Assert.Equal(new OrderSearchJudgeOption[] { new(0, "Latest zero"), new(7, "Current judge"), new(8, "") },
             result.AssignedJudges);
@@ -575,7 +575,7 @@ public sealed class OrderReportingServiceTests
             It.IsAny<int>(), It.IsAny<OrderSearchSortField>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()));
 
     private async Task<IEnumerable<string>> RunReportAsync(bool filters, CancellationToken cancellationToken = default) => filters
-        ? (await _service.GetFiltersAsync(cancellationToken)).AssignedJudges.Select(option => option.DisplayName)
+        ? (await _service.GetSearchJudgesAsync(cancellationToken)).AssignedJudges.Select(option => option.DisplayName)
         : (await _service.SearchAsync(new(), cancellationToken)).Records.Select(row => row.JudgeName);
 
     private static OrderSearchRecord Row(int? judgeId, string? name) =>

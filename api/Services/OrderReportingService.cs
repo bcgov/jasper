@@ -23,7 +23,7 @@ public interface IOrderReportingService
 {
     Task<OrderSearchResponse> SearchAsync(OrderSearchRequest request, CancellationToken cancellationToken);
     Task<Stream> ExportAsync(OrderSearchRequest request, CancellationToken cancellationToken);
-    Task<OrderSearchFiltersResponse> GetFiltersAsync(CancellationToken cancellationToken);
+    Task<OrderSearchJudgesResponse> GetSearchJudgesAsync(CancellationToken cancellationToken);
 }
 
 public sealed class OrderReportingService(
@@ -170,7 +170,7 @@ public sealed class OrderReportingService(
         csv.WriteField(value);
     }
 
-    public async Task<OrderSearchFiltersResponse> GetFiltersAsync(CancellationToken cancellationToken)
+    public async Task<OrderSearchJudgesResponse> GetSearchJudgesAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var judgesTask = GetJudgesAsync();
@@ -180,7 +180,7 @@ public sealed class OrderReportingService(
             ResolveJudgeName(judgeNames, judge.JudgeId, judge.PersistedName))).ToArray();
 
         cancellationToken.ThrowIfCancellationRequested();
-        return new OrderSearchFiltersResponse(options);
+        return new OrderSearchJudgesResponse(options);
     }
 
     internal static OrderSearchCriteria MapCriteria(OrderSearchRequest request)

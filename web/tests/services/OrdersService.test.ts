@@ -1,7 +1,11 @@
 import { IHttpService } from '@/services/HttpService';
 import { OrderService } from '@/services/OrderService';
 import { Order, OrderReview } from '@/types';
-import { OrderReviewStatus } from '@/types/common';
+import { OrderPriorityEnum, OrderReviewStatus } from '@/types/common';
+import type {
+  OrderSearchCriteria,
+  OrderSearchPageOptions,
+} from '@/types/OrderSearch';
 import { beforeEach, describe, expect, it, Mock, vi } from 'vitest';
 
 const mockHttpService = {
@@ -24,6 +28,98 @@ describe('OrderService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     service = new TestableOrderService();
+  });
+
+  describe('administrative reporting', () => {
+    const options: OrderSearchPageOptions = {
+      page: 3,
+      pageSize: 25,
+      sortField: 'SubmitStatus',
+      descending: false,
+    };
+    const filters: OrderSearchCriteria = {
+      orderId: ' 64b000000000000000000001 ',
+      packageNumber: 0,
+      judgeId: 0,
+      orderTypeCode: 'PSC',
+      priorityCode: 'NoPriority',
+      status: OrderReviewStatus.AwaitingDocumentation,
+      submitStatus: 'Sending',
+      signed: false,
+      receivedFrom: '2026-01-01',
+      receivedTo: '2026-07-01',
+    };
+    const parameters = { ...filters, orderId: filters.orderId?.trim() };
+
+    it('sends exact scalar filters and explicit pagination and sorting', async () => {
+      const response = { records: [], totalCount: 0 };
+      const { signal } = new AbortController();
+      vi.mocked(mockHttpService.get).mockResolvedValueOnce(response);
+
+      await expect(
+        service.searchOrders(filters, options, signal)
+      ).resolves.toBe(response);
+      expect(mockHttpService.get).toHaveBeenCalledWith(
+        'api/orders/search',
+        { ...parameters, ...options },
+        { signal, suppressErrorNotification: true }
+      );
+    });
+
+    it('omits empty, whitespace, undefined and null criteria', async () => {
+      await service.searchOrders(
+        {
+          orderId: '  ',
+          judgeId: null,
+          packageNumber: undefined,
+          signed: null,
+          receivedFrom: '',
+          receivedTo: null,
+        },
+        options
+      );
+
+      expect(mockHttpService.get).toHaveBeenCalledWith(
+        'api/orders/search',
+        options,
+        { signal: undefined, suppressErrorNotification: true }
+      );
+    });
+
+    it('loads assigned judges independently', async () => {
+      const response = {
+        assignedJudges: [{ judgeId: 19, displayName: 'Judge A' }],
+      };
+      const { signal } = new AbortController();
+      vi.mocked(mockHttpService.get).mockResolvedValueOnce(response);
+
+      await expect(service.getOrderSearchJudges(signal)).resolves.toBe(
+        response
+      );
+      expect(mockHttpService.get).toHaveBeenCalledWith(
+        'api/orders/search/judges',
+        {},
+        { signal, suppressErrorNotification: true }
+      );
+    });
+
+    it('requests the original CSV Blob with filters and omits all table options', async () => {
+      const blob = new Blob(['\ufeffID\r\n'], { type: 'text/csv' });
+      const { signal } = new AbortController();
+      vi.mocked(mockHttpService.get).mockResolvedValueOnce(blob);
+      const criteria = {
+        ...filters,
+        ...options,
+        priorityCode: OrderPriorityEnum.Other,
+      };
+
+      await expect(service.exportOrders(criteria, signal)).resolves.toBe(blob);
+      expect(mockHttpService.get).toHaveBeenCalledWith(
+        'api/orders/search/export',
+        { ...parameters, priorityCode: OrderPriorityEnum.Other },
+        { signal, responseType: 'blob', suppressErrorNotification: true }
+      );
+    });
   });
 
   const mockOrders: Order[] = [

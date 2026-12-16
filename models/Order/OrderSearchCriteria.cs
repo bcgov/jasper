@@ -28,5 +28,7 @@ public enum OrderSearchSortField
     PackageNumber,
     Status,
     SubmitStatus,
-    Signed
+    Signed,
+    OrderType,
+    Priority
 }

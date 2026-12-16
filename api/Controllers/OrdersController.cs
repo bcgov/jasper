@@ -1,4 +1,5 @@
-﻿using System.Linq;
+﻿using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentValidation;
@@ -10,6 +11,7 @@ using Scv.Api.Infrastructure.Validation;
 using Scv.Api.Models;
 using Scv.Api.Processors;
 using Scv.Api.Services;
+using Scv.Core.Helpers;
 using Scv.Core.Helpers.Extensions;
 using Scv.Core.Infrastructure;
 using Scv.Db.Models;
@@ -71,7 +73,8 @@ public class OrdersController(
         }
 
         var csv = await reportingService.ExportAsync(request, cancellationToken);
-        return File(csv, "text/csv; charset=utf-8", "orders.csv");
+        var exportDate = BcTimeZone.Today.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture);
+        return File(csv, "text/csv; charset=utf-8", $"jasper_eorders_export-{exportDate}.csv");
     }
 
     private async Task<BadRequestObjectResult> ValidateSearchRequest(OrderSearchRequest request,
@@ -95,14 +98,14 @@ public class OrdersController(
         return validation.IsValid ? null : BadRequest(validation.Errors.Select(error => error.ErrorMessage));
     }
 
-    [HttpGet("search/filters")]
+    [HttpGet("search/judges")]
     [Authorize(AuthenticationSchemes = "SiteMinder, OpenIdConnect", Policy = nameof(ProviderAuthorizationHandler))]
     [RequiresPermission(permissions: Permission.SEARCH_ORDERS)]
-    [ProducesResponseType(typeof(OrderSearchFiltersResponse), StatusCodes.Status200OK)]
-    public async Task<ActionResult<OrderSearchFiltersResponse>> GetSearchFilters(
+    [ProducesResponseType(typeof(OrderSearchJudgesResponse), StatusCodes.Status200OK)]
+    public async Task<ActionResult<OrderSearchJudgesResponse>> GetSearchJudges(
         [FromServices] IOrderReportingService reportingService, CancellationToken cancellationToken)
     {
-        return Ok(await reportingService.GetFiltersAsync(cancellationToken));
+        return Ok(await reportingService.GetSearchJudgesAsync(cancellationToken));
     }
 
     /// <summary>

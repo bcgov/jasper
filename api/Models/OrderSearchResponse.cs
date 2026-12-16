@@ -20,6 +20,6 @@ public sealed record OrderSearchRow(
     bool? Signed,
     DateTimeOffset? ReceivedUtc);
 
-public sealed record OrderSearchFiltersResponse(IReadOnlyList<OrderSearchJudgeOption> AssignedJudges);
+public sealed record OrderSearchJudgesResponse(IReadOnlyList<OrderSearchJudgeOption> AssignedJudges);
 
 public sealed record OrderSearchJudgeOption(int JudgeId, string DisplayName);

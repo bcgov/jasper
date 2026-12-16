@@ -45,8 +45,9 @@ public sealed class OrdersSearchEndpointTests
 {
     private const string OrderId = "abcdef0123456789abcdef01";
     private const string SearchPath = "/api/orders/search";
-    private const string FiltersPath = "/api/orders/search/filters";
+    private const string JudgesPath = "/api/orders/search/judges";
     private const string ExportPath = "/api/orders/search/export";
+    private const string CodesPath = "/api/codes/orders/";
     private const int CurrentJudge = 7;
 
     [Theory]
@@ -72,7 +73,7 @@ public sealed class OrdersSearchEndpointTests
         }
 
         Assert.Equal(expectedStatus, (await api.GetAsync(SearchPath, principal)).Status);
-        Assert.Equal(expectedStatus, (await api.GetAsync(FiltersPath, principal)).Status);
+        Assert.Equal(expectedStatus, (await api.GetAsync(JudgesPath, principal)).Status);
         api.Repository.VerifyAll();
         api.Repository.VerifyNoOtherCalls();
     }
@@ -107,7 +108,7 @@ public sealed class OrdersSearchEndpointTests
             Assert.Equal("text/csv; charset=utf-8", export.ContentType);
             var disposition = System.Net.Http.Headers.ContentDispositionHeaderValue.Parse(export.Disposition);
             Assert.Equal("attachment", disposition.DispositionType);
-            Assert.Equal("orders.csv", disposition.FileNameStar);
+            Assert.Matches(@"^jasper_eorders_export-\d{2}-\d{2}-\d{4}\.csv$", disposition.FileNameStar);
             Assert.Contains("no-store", export.CacheControl);
             using var csv = CsvReader.FromText(export.Body, new CsvReaderOptions { Separator = ',' });
             Assert.Equal(14, csv.Headers.Count);
@@ -140,7 +141,7 @@ public sealed class OrdersSearchEndpointTests
             .ReturnsAsync(new AssignedJudgeOption[] { new(CurrentJudge, "Judge one"), new(12, "Judge two"), new(14, "Historic judge") });
 
         var search = await api.GetAsync(SearchPath, principal);
-        var filters = await api.GetAsync(FiltersPath, principal);
+        var judgeOptions = await api.GetAsync(JudgesPath, principal);
 
         Assert.Equal(StatusCodes.Status200OK, search.Status);
         using var searchJson = JsonDocument.Parse(search.Body);
@@ -161,15 +162,104 @@ public sealed class OrdersSearchEndpointTests
         Assert.Equal(new[] { "judgeId", "judgeName", "orderId" },
             records[1].EnumerateObject().Select(property => property.Name).OrderBy(name => name, StringComparer.Ordinal));
 
-        Assert.Equal(StatusCodes.Status200OK, filters.Status);
-        using var filtersJson = JsonDocument.Parse(filters.Body);
-        var judges = filtersJson.RootElement.GetProperty("assignedJudges");
+        Assert.Equal(StatusCodes.Status200OK, judgeOptions.Status);
+        using var judgesJson = JsonDocument.Parse(judgeOptions.Body);
+        var judges = judgesJson.RootElement.GetProperty("assignedJudges");
         Assert.Equal(new[] { CurrentJudge, 12, 14 }, judges.EnumerateArray().Select(judge => judge.GetProperty("judgeId").GetInt32()));
         Assert.Equal("Historic judge", judges[2].GetProperty("displayName").GetString());
     }
 
     [Fact]
-    public async Task SearchAndExportBindTheSameCombinedCriteriaWithoutUsingTheClientTimezone()
+    public async Task FormerSearchFiltersRouteIsAbsent()
+    {
+        await using var api = new OrdersEndpoint();
+        var principal = User(SiteMinderAuthenticationHandler.SiteMinder, Permission.SEARCH_ORDERS);
+
+        Assert.Equal(StatusCodes.Status404NotFound, (await api.GetAsync("/api/orders/search/filters", principal)).Status);
+        api.Repository.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(null, StatusCodes.Status401Unauthorized)]
+    [InlineData(CsoPolicies.AuthenticationScheme, StatusCodes.Status401Unauthorized)]
+    [InlineData(SiteMinderAuthenticationHandler.SiteMinder, StatusCodes.Status200OK)]
+    [InlineData(OpenIdConnectDefaults.AuthenticationScheme, StatusCodes.Status200OK)]
+    public async Task StaticOrderCodesApplyProviderAuthenticationWithoutReportingPermissionOrServiceCalls(string? scheme, int expectedStatus)
+    {
+        await using var api = new OrdersEndpoint();
+        var principal = scheme is null ? null : User(scheme);
+
+        foreach (var route in new[] { "types", "priorities", "statuses", "submit-statuses" })
+        {
+            Assert.Equal(expectedStatus, (await api.GetAsync(CodesPath + route, principal)).Status);
+        }
+
+        api.Repository.VerifyNoOtherCalls();
+        api.Judges.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task OrderTypeAndPriorityLookupsReturnOrderedDescriptionsAndAcceptedCodes()
+    {
+        await using var api = new OrdersEndpoint();
+        var types = await GetCodesAsync(api, "types");
+        var priorities = await GetCodesAsync(api, "priorities");
+        var validator = new OrderSearchRequestValidator();
+
+        Assert.Equal(new[] { ("PFA", "Family Order"), ("PFM", "Family Desk Order"),
+            ("PSC", "Small Claims Order"), ("PSM", "Small Claims Desk Order") }, types);
+        Assert.Equal(new[] { ("OTHR", "Other"), ("CRTD", "Court Directed"),
+            ("PRO", "Protection Orders"), (OrderSearchRequest.NoPriority, "No Priority") }, priorities);
+        Assert.Equal(CourtListTypeDescriptor.ReportingTypes.Select(type => type.Code), types.Select(type => type.Code));
+        Assert.Equal(Enumerable.Reverse(PriorityTypeDescriptor.PRIORITY_ORDERS).Append(OrderSearchRequest.NoPriority),
+            priorities.Select(priority => priority.Code));
+        Assert.All(types, type => Assert.True(validator.Validate(new OrderSearchRequest { OrderTypeCode = type.Code }).IsValid));
+        Assert.All(priorities, priority => Assert.True(validator.Validate(new OrderSearchRequest { PriorityCode = priority.Code }).IsValid));
+        Assert.False(PriorityTypeDescriptor.IsPriority(OrderSearchRequest.NoPriority));
+        Assert.Equal(string.Empty, PriorityTypeDescriptor.Describe(OrderSearchRequest.NoPriority));
+    }
+
+    [Fact]
+    public async Task StatusLookupsReturnEnumNamesAndReportingDescriptions()
+    {
+        await using var api = new OrdersEndpoint();
+        var statuses = await GetCodesAsync(api, "statuses");
+        var submitStatuses = await GetCodesAsync(api, "submit-statuses");
+
+        Assert.Equal(Enum.GetNames<OrderStatus>(), statuses.Select(status => status.Code));
+        Assert.Contains(("AwaitingDocumentation", "Awaiting Documentation"), statuses);
+        Assert.Contains(("OrderMade", "Order Made"), statuses);
+        Assert.Contains(("Unapproved", "Unapproved"), statuses);
+        Assert.Contains(("Pending", "Pending"), statuses);
+        Assert.Contains(("Approved", "Approved"), statuses);
+        Assert.Equal(Enum.GetNames<SubmitStatus>(), submitStatuses.Select(status => status.Code));
+        Assert.Contains(("Pending", "Pending"), submitStatuses);
+        Assert.Contains(("Sending", "Sending"), submitStatuses);
+        Assert.Contains(("Submitted", "Submitted"), submitStatuses);
+        Assert.Contains(("Error", "Error"), submitStatuses);
+    }
+
+    private static async Task<(string Code, string Description)[]> GetCodesAsync(OrdersEndpoint api, string route)
+    {
+        var response = await api.GetAsync(CodesPath + route, User(SiteMinderAuthenticationHandler.SiteMinder));
+        Assert.Equal(StatusCodes.Status200OK, response.Status);
+        using var json = JsonDocument.Parse(response.Body);
+        return json.RootElement.EnumerateArray().Select(item =>
+        {
+            var description = item.GetProperty("shortDesc").GetString()!;
+            Assert.Equal(description, item.GetProperty("longDesc").GetString());
+            return (item.GetProperty("code").GetString()!, description);
+        }).ToArray();
+    }
+
+    [Theory]
+    [InlineData(OrderSearchSortField.PackageNumber, false)]
+    [InlineData(OrderSearchSortField.OrderType, false)]
+    [InlineData(OrderSearchSortField.OrderType, true)]
+    [InlineData(OrderSearchSortField.Priority, false)]
+    [InlineData(OrderSearchSortField.Priority, true)]
+    public async Task SearchAndExportBindTheSameCombinedCriteriaWithoutUsingTheClientTimezone(OrderSearchSortField sortField,
+        bool descending)
     {
         await using var api = new OrdersEndpoint();
         using var cancellation = new CancellationTokenSource();
@@ -180,13 +270,13 @@ public sealed class OrdersSearchEndpointTests
             ReceivedFromUtc = new DateTime(2026, 7, 2, 7, 0, 0, DateTimeKind.Utc),
             ReceivedToUtcExclusive = new DateTime(2026, 7, 3, 7, 0, 0, DateTimeKind.Utc)
         };
-        api.Repository.Setup(repository => repository.SearchAsync(expected, 20, 20, OrderSearchSortField.PackageNumber,
-            false, CancellationToken.None)).ReturnsAsync(new OrderSearchPage([], 0));
+        api.Repository.Setup(repository => repository.SearchAsync(expected, 20, 20, sortField,
+            descending, CancellationToken.None)).ReturnsAsync(new OrderSearchPage([], 0));
         api.Repository.Setup(repository => repository.ExportAsync(expected, cancellation.Token))
             .Returns(new[] { Record(12, "Persisted judge", expected.ReceivedFromUtc) }.ToAsyncEnumerable());
         var query = $"?orderId={OrderId.ToUpperInvariant()}&packageNumber=40&judgeId=12&orderTypeCode=psm"
             + "&priorityCode=NoPriority&status=0&submitStatus=0&signed=false&receivedFrom=2026-07-02"
-            + "&page=2&pageSize=20&sortField=PackageNumber&descending=false";
+            + $"&page=2&pageSize=20&sortField={sortField}&descending={descending.ToString().ToLowerInvariant()}";
 
         var user = User(SiteMinderAuthenticationHandler.SiteMinder, Permission.SEARCH_ORDERS, Permission.EXPORT_ORDERS);
         var export = await api.GetAsync(ExportPath, user, query, cancellation.Token);
@@ -199,8 +289,8 @@ public sealed class OrdersSearchEndpointTests
         Assert.Equal(OrderId, csv.GetString("ID"));
         Assert.Equal("2026-07-02 00:00:00 -07:00", csv.GetString("Received Date/Time"));
         Assert.False(csv.Read());
-        api.Repository.Verify(repository => repository.SearchAsync(expected, 20, 20, OrderSearchSortField.PackageNumber,
-            false, CancellationToken.None), Times.Once);
+        api.Repository.Verify(repository => repository.SearchAsync(expected, 20, 20, sortField,
+            descending, CancellationToken.None), Times.Once);
         api.Repository.Verify(repository => repository.ExportAsync(expected, cancellation.Token), Times.Once);
         api.Repository.VerifyNoOtherCalls();
     }
@@ -306,6 +396,7 @@ public sealed class OrdersSearchEndpointTests
         private readonly RequestDelegate _pipeline;
         public Mock<IOrderQueryRepository> Repository { get; } = new(MockBehavior.Strict);
         public Mock<IOrderService> Legacy { get; } = new(MockBehavior.Strict);
+        public Mock<IJudgeService> Judges { get; } = new(MockBehavior.Strict);
 
         public OrdersEndpoint()
         {
@@ -331,9 +422,8 @@ public sealed class OrdersSearchEndpointTests
             builder.Services.AddSingleton(Repository.Object);
             builder.Services.AddSingleton(Legacy.Object);
             builder.Services.AddSingleton(Mock.Of<IUserService>());
-            var judges = new Mock<IJudgeService>();
-            judges.Setup(service => service.GetJudges(null, null)).ReturnsAsync(Array.Empty<PersonSearchItem>());
-            builder.Services.AddSingleton(judges.Object);
+            Judges.Setup(service => service.GetJudges(null, null)).ReturnsAsync(Array.Empty<PersonSearchItem>());
+            builder.Services.AddSingleton(Judges.Object);
             builder.Services.AddSingleton(Mock.Of<IValidator<OrderRequestDto>>());
             builder.Services.AddSingleton(Mock.Of<IValidator<OrderReviewDto>>());
             builder.Services.AddSingleton(Mock.Of<IValidator<SupportingDocumentUploadRequest>>());

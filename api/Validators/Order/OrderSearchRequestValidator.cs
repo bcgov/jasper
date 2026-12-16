@@ -1,6 +1,8 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using FluentValidation;
 using MongoDB.Bson;
 using Scv.Api.Models;
@@ -18,12 +20,11 @@ public sealed class OrderSearchRequestValidator : AbstractValidator<OrderSearchR
 
         RuleFor(request => request.OrderTypeCode)
             .Must(type => type is null || IsOrderType(type.ToUpperInvariant()))
-            .WithMessage("Order type must be PFA, PFM, PSC or PSM.");
+            .WithMessage($"Order type must be {ListCodes(CourtListTypeDescriptor.ReportingTypes.Select(type => type.Code))}.");
 
         RuleFor(request => request.PriorityCode)
-            .Must(priority => priority is null || PriorityTypeDescriptor.IsPriority(priority)
-                || string.Equals(priority, OrderSearchRequest.NoPriority, StringComparison.OrdinalIgnoreCase))
-            .WithMessage("Priority must be OTHR, CRTD, PRO or NoPriority.");
+            .Must(priority => priority is null || OrderSearchRequest.PriorityCodes.Contains(priority, StringComparer.OrdinalIgnoreCase))
+            .WithMessage($"Priority must be {ListCodes(OrderSearchRequest.PriorityCodes)}.");
 
         RuleFor(request => request.Status).IsInEnum();
         RuleFor(request => request.SubmitStatus).IsInEnum();
@@ -51,5 +52,11 @@ public sealed class OrderSearchRequestValidator : AbstractValidator<OrderSearchR
     }
 
     private static bool IsOrderType(string type) =>
-        CourtListTypeDescriptor.IsOrder(type) || CourtListTypeDescriptor.IsDeskOrder(type);
+        CourtListTypeDescriptor.ReportingTypes.Any(option => option.Code == type);
+
+    private static string ListCodes(IEnumerable<string> codes)
+    {
+        var values = codes.ToArray();
+        return $"{string.Join(", ", values[..^1])} or {values[^1]}";
+    }
 }

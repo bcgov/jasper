@@ -1,6 +1,8 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using Scv.Models.Order;
 
 namespace Scv.Api.Models;
@@ -8,6 +10,10 @@ namespace Scv.Api.Models;
 public sealed class OrderSearchRequest
 {
     public const string NoPriority = "NoPriority";
+
+    // Reporting presents domain priorities in reverse order, followed by the missing-priority criterion.
+    internal static IEnumerable<string> PriorityCodes =>
+        Enumerable.Reverse(PriorityTypeDescriptor.PRIORITY_ORDERS).Append(NoPriority);
 
     public string? OrderId { get; init; }
     public int? PackageNumber { get; init; }

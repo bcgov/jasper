@@ -180,6 +180,14 @@ public sealed class OrderQueryRepositoryTests : OrderQueryMongoTest
     public async Task SearchTranslatesEachSortInBothDirections()
     {
         await SeedAsync();
+        var nullType = SyntheticOrder(15, Lower);
+        nullType["OrderRequest"]["Referral"]["CourtListTypeCd"] = BsonNull.Value;
+        await Orders.InsertManyAsync([
+            nullType,
+            SyntheticOrder(16, Lower, type: "", priority: "Legacy"),
+            SyntheticOrder(17, Lower, type: "Legacy")
+        ]);
+
         (OrderSearchSortField Field, string Key)[] sorts =
         [
             (OrderSearchSortField.OrderId, "_id"),
@@ -187,22 +195,39 @@ public sealed class OrderQueryRepositoryTests : OrderQueryMongoTest
             (OrderSearchSortField.Status, "Status"),
             (OrderSearchSortField.SubmitStatus, "SubmitStatus"),
             (OrderSearchSortField.Signed, "Signed"),
-            (OrderSearchSortField.Received, "Ent_Dtm")
+            (OrderSearchSortField.Received, "Ent_Dtm"),
+            (OrderSearchSortField.OrderType, "OrderRequest.Referral.CourtListTypeCd"),
+            (OrderSearchSortField.Priority, "OrderRequest.Referral.PriorityType")
         ];
 
+        const int pageSize = 50;
         var documents = await Orders.Find(new BsonDocument()).ToListAsync();
         foreach (var (field, key) in sorts)
         {
             foreach (var descending in new[] { false, true })
             {
-                ResetEvidence();
-                var page = await Repository.SearchAsync(new(), 1, 10, field, descending);
                 var sort = new BsonDocument(key, descending ? -1 : 1);
                 if (key != "_id") sort.Add("_id", -1);
-                Assert.Equal(sort, SortKeys(OrderAggregates.Last()));
                 var ordered = descending ? documents.OrderByDescending(KeyValue) : documents.OrderBy(KeyValue);
-                Assert.Equal(ordered.ThenByDescending(doc => doc["_id"]).Skip(1).Take(10).Select(doc => doc["_id"].ToString()),
-                    page.Records.Select(row => row.OrderId));
+                var expected = ordered.ThenByDescending(doc => doc["_id"]).Select(doc => doc["_id"].ToString()).ToArray();
+
+                for (var offset = 0; offset < documents.Count; offset += pageSize)
+                {
+                    ResetEvidence();
+                    var page = await Repository.SearchAsync(new(), offset, pageSize, field, descending);
+
+                    Assert.Equal(documents.Count, page.TotalCount);
+                    Assert.Equal(expected.Skip(offset).Take(pageSize), page.Records.Select(row => row.OrderId));
+                    Assert.Collection(OrderAggregates,
+                        count => AssertPipeline(count, "$count"),
+                        query =>
+                        {
+                            AssertPipeline(query, offset == 0
+                                ? ["$sort", "$limit", "$project"]
+                                : ["$sort", "$skip", "$limit", "$project"]);
+                            Assert.Equal(sort, SortKeys(query));
+                        });
+                }
 
                 BsonValue KeyValue(BsonDocument doc) => key.Split('.').Aggregate((BsonValue)doc, (value, fieldName) =>
                     value is BsonDocument nested ? nested.GetValue(fieldName, BsonNull.Value) : BsonNull.Value);

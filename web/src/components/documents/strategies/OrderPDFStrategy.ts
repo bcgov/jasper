@@ -20,6 +20,13 @@ import {
 } from '@mdi/js';
 import { Instance, ToolbarItem } from '@nutrient-sdk/viewer';
 import { inject, watch, WatchStopHandle } from 'vue';
+import { GeneratePdfResponse } from '../models/GeneratePdf';
+import {
+  AnnotationDocumentKind,
+  buildAnnotationDocumentKey,
+  createPdfDocumentHash,
+  PDFAnnotationContext,
+} from './AnnotationDocumentContext';
 import { FilePDFStrategy } from './FilePDFStrategy';
 import { PDFViewerToolbarContext } from './PDFViewerTypes';
 
@@ -111,6 +118,50 @@ export class OrderPDFStrategy extends FilePDFStrategy {
     return this.currentOrder?.courtListType === OrderCourtLisTypeEnum.PSM
       ? totalPageCount - 1
       : undefined;
+  }
+
+  override async resolveAnnotationContext(
+    rawData: StoreDocument[],
+    apiResponse: GeneratePdfResponse
+  ): Promise<PDFAnnotationContext | undefined> {
+    if (
+      this.isShowingSupportingDocuments ||
+      rawData.length !== 1 ||
+      !this.currentOrder
+    ) {
+      return undefined;
+    }
+
+    const document = rawData[0];
+    const sourceDocumentId = this.currentOrder.packageDocumentId;
+    const scopeId = this.currentOrder.physicalFileId;
+
+    if (!sourceDocumentId || !scopeId) {
+      return undefined;
+    }
+
+    return {
+      documents: [
+        {
+          documentKey: buildAnnotationDocumentKey({
+            kind: AnnotationDocumentKind.ORDER_REFERRED_DOCUMENT,
+            scopeId,
+            sourceDocumentId,
+          }),
+          sourceDocumentId,
+          documentHash: await createPdfDocumentHash(apiResponse.base64Pdf),
+          documentSourceDate: document.request.data.date?.toISOString(),
+          labels: {
+            physicalFileId: scopeId,
+            division: document.request.data.courtDivisionCd,
+            courtClassCd: this.currentOrder.courtClass,
+            documentId: sourceDocumentId,
+            orderId: this.currentOrder.id,
+            isCriminal: String(document.request.data.isCriminal),
+          },
+        },
+      ],
+    };
   }
 
   async reviewOrder(review: OrderReview): Promise<void> {

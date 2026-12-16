@@ -237,6 +237,7 @@ namespace Scv.Api.Infrastructure
             services.AddScoped(typeof(IRepositoryBase<>), typeof(RepositoryBase<>));
             services.AddScoped<IPermissionRepository, PermissionRepository>();
             services.AddScoped<IUserArtifactRepository, UserArtifactRepository>();
+            services.AddScoped<IOrderQueryRepository, OrderQueryRepository>();
 
             return services;
         }

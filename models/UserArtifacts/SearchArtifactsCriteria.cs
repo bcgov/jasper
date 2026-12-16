@@ -20,6 +20,11 @@ public class SearchArtifactsCriteria
     public string DocumentId { get; set; }
 
     /// <summary>
+    /// Canonical key for a displayed document.
+    /// </summary>
+    public string DocumentKey { get; set; }
+
+    /// <summary>
     /// Content of a Note case-insensitive match
     /// </summary>
     public string Content { get; set; }

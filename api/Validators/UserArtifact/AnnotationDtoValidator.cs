@@ -8,6 +8,10 @@ public class AnnotationDtoValidator : UserArtifactDtoValidator<AnnotationDto>
 {
     public AnnotationDtoValidator() : base(ArtifactType.Annotation)
     {
+        RuleFor(r => r.DocumentKey)
+            .NotEmpty()
+            .WithMessage("Document key is required.");
+
         RuleFor(r => r.DocumentId)
             .NotEmpty()
             .WithMessage("Document ID is required.");

@@ -125,6 +125,30 @@ public class SearchArtifactsCriteriaValidatorTests
     }
 
     [Fact]
+    public void Validate_WhenDocumentKeyIsUsedForAnnotation_ShouldPass()
+    {
+        var criteria = GetMockCriteria();
+        criteria.ArtifactType = ArtifactType.Annotation;
+        criteria.DocumentKey = "civil-document:file-1:doc-1";
+
+        var result = _validator.TestValidate(criteria);
+
+        result.ShouldNotHaveValidationErrorFor(x => x.DocumentKey);
+    }
+
+    [Fact]
+    public void Validate_WhenDocumentKeyIsUsedForNote_ShouldHaveError()
+    {
+        var criteria = GetMockCriteria();
+        criteria.DocumentKey = "civil-document:file-1:doc-1";
+
+        var result = _validator.TestValidate(criteria);
+
+        result.ShouldHaveValidationErrorFor(x => x.DocumentKey)
+            .WithErrorMessage("DocumentKey can only be used when searching annotations.");
+    }
+
+    [Fact]
     public void Validate_WhenContentIsUsedForNote_ShouldPass()
     {
         var criteria = GetMockCriteria();

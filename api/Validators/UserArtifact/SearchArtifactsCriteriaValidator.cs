@@ -33,6 +33,15 @@ public class SearchArtifactsCriteriaValidator : AbstractValidator<SearchArtifact
             .When(x => x.ArtifactType == ArtifactType.Note)
             .WithMessage("DocumentId can only be used when searching annotations.");
 
+        RuleFor(x => x.DocumentKey)
+            .Must(value => value == null || !string.IsNullOrWhiteSpace(value))
+            .WithMessage("DocumentKey cannot be empty or whitespace.");
+
+        RuleFor(x => x.DocumentKey)
+            .Empty()
+            .When(x => x.ArtifactType != ArtifactType.Annotation)
+            .WithMessage("DocumentKey can only be used when searching annotations.");
+
         RuleFor(x => x.Content)
             .Must(content => content is null || !string.IsNullOrWhiteSpace(content))
             .WithMessage("Content cannot be empty or whitespace.");

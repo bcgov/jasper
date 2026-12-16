@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
+using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using LazyCache;
@@ -77,6 +78,7 @@ public class UserArtifactServiceTests
         Id = id,
         Ent_UserId = userId,
         ArtifactType = ArtifactType.Annotation,
+        DocumentKey = "civil-document:file-1:doc-1",
         DocumentId = "doc-1",
         DocumentHash = "hash-1",
         AnnotationData = """{"page":1}"""
@@ -1017,6 +1019,106 @@ public class UserArtifactServiceTests
             LogLevel.Error,
             It.IsAny<EventId>(),
             It.IsAny<It.IsAnyType>(),
+            It.IsAny<Exception>(),
+            It.IsAny<Func<It.IsAnyType, Exception, string>>()), Times.Once);
+    }
+
+    #endregion
+
+    #region UpsertAsync
+
+    [Fact]
+    public async Task UpsertAsync_NewNote_UsesAdd()
+    {
+        _repo.Setup(r => r.AddAsync(It.IsAny<UserArtifact>()))
+            .Returns(Task.CompletedTask);
+        var dto = new NoteDto { Content = "new note" };
+
+        var result = await _service.UpsertAsync(dto);
+
+        result.Succeeded.Should().BeTrue();
+        _repo.Verify(r => r.AddAsync(It.Is<Note>(note => note.Content == "new note")), Times.Once);
+        _repo.Verify(r => r.UpdateAsync(It.IsAny<UserArtifact>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task UpsertAsync_ExistingNote_UsesUpdate()
+    {
+        var existing = CreateNote();
+        _repo.Setup(r => r.GetByIdAsync(existing.Id)).ReturnsAsync(existing);
+        _repo.Setup(r => r.UpdateAsync(existing)).Returns(Task.CompletedTask);
+        var dto = new NoteDto { Id = existing.Id, Content = "updated", Tags = [] };
+
+        var result = await _service.UpsertAsync(dto);
+
+        result.Succeeded.Should().BeTrue();
+        existing.Content.Should().Be("updated");
+        _repo.Verify(r => r.UpdateAsync(existing), Times.Once);
+        _repo.Verify(r => r.AddAsync(It.IsAny<UserArtifact>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task UpsertAsync_Annotation_UsesAtomicDocumentKeyUpsert()
+    {
+        Annotation captured = null;
+        var persisted = CreateAnnotation();
+        persisted.AnnotationData = """{"annotations":[{"id":"new"}]}""";
+        _repo.Setup(r => r.UpsertAnnotationAsync(
+                It.IsAny<Annotation>(),
+                CurrentUserId,
+                It.IsAny<CancellationToken>()))
+            .Callback<Annotation, string, CancellationToken>(
+                (annotation, _, _) => captured = annotation)
+            .ReturnsAsync(persisted);
+        var dto = new AnnotationDto
+        {
+            DocumentKey = persisted.DocumentKey,
+            DocumentId = persisted.DocumentId,
+            DocumentHash = persisted.DocumentHash,
+            AnnotationData = persisted.AnnotationData
+        };
+
+        var result = await _service.UpsertAsync(dto);
+
+        result.Succeeded.Should().BeTrue();
+        captured.DocumentKey.Should().Be(persisted.DocumentKey);
+        captured.AnnotationData.Should().Be(persisted.AnnotationData);
+        var payload = result.Payload.Should().BeOfType<AnnotationDto>().Subject;
+        payload.Id.Should().Be(persisted.Id);
+        payload.DocumentKey.Should().Be(persisted.DocumentKey);
+        _repo.Verify(r => r.UpsertAnnotationAsync(
+            It.IsAny<Annotation>(),
+            CurrentUserId,
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task UpsertAsync_AnnotationFailure_IsLoggedWithoutPayload()
+    {
+        var dto = new AnnotationDto
+        {
+            DocumentKey = "civil-document:file-1:doc-1",
+            DocumentId = "doc-1",
+            DocumentHash = "hash",
+            AnnotationData = """{"secret":"annotation payload"}"""
+        };
+        _repo.Setup(r => r.UpsertAnnotationAsync(
+                It.IsAny<Annotation>(),
+                CurrentUserId,
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("boom"));
+
+        var result = await _service.UpsertAsync(dto);
+
+        result.Succeeded.Should().BeFalse();
+        result.Errors.Should().ContainSingle()
+            .Which.Should().Be("Error when upserting user artifact.");
+        _logger.Verify(l => l.Log(
+            LogLevel.Error,
+            It.IsAny<EventId>(),
+            It.Is<It.IsAnyType>((state, _) =>
+                state.ToString().Contains(dto.DocumentKey)
+                && !state.ToString().Contains(dto.AnnotationData)),
             It.IsAny<Exception>(),
             It.IsAny<Func<It.IsAnyType, Exception, string>>()), Times.Once);
     }

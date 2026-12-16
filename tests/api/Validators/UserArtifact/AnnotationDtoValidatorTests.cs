@@ -14,6 +14,7 @@ public class AnnotationDtoValidatorTests
 
     private static AnnotationDto GetMockDto(string annotationData = """{"page":1}""") => new()
     {
+        DocumentKey = "civil-document:file-1:doc-1",
         DocumentId = "doc-1",
         DocumentHash = "hash-1",
         AnnotationData = annotationData
@@ -29,6 +30,18 @@ public class AnnotationDtoValidatorTests
         var result = _validator.TestValidate(GetMockDto(json));
 
         result.ShouldNotHaveValidationErrorFor(r => r.AnnotationData);
+    }
+
+    [Fact]
+    public void Validate_WhenDocumentKeyIsMissing_ShouldHaveError()
+    {
+        var dto = GetMockDto();
+        dto.DocumentKey = null;
+
+        var result = _validator.TestValidate(dto);
+
+        result.ShouldHaveValidationErrorFor(r => r.DocumentKey)
+            .WithErrorMessage("Document key is required.");
     }
 
     [Theory]

@@ -241,6 +241,48 @@ public class UserArtifactService(
         }
     }
 
+    public async Task<OperationResult<UserArtifactDto>> UpsertAsync(UserArtifactDto dto)
+    {
+        ArgumentNullException.ThrowIfNull(dto);
+
+        if (dto is NoteDto note)
+        {
+            return string.IsNullOrWhiteSpace(note.Id)
+                ? await AddAsync(note)
+                : await UpdateAsync(note);
+        }
+
+        if (dto is not AnnotationDto annotationDto)
+        {
+            return OperationResult<UserArtifactDto>.Failure("Unsupported artifact type.");
+        }
+
+        var currentUserId = this.GetCurrentUserId();
+
+        try
+        {
+            annotationDto.DeletedDate = null;
+            annotationDto.DeletedByUserId = null;
+
+            var annotation = this.Mapper.Map<AnnotationDto, Annotation>(annotationDto);
+            var persisted = await this.Repo.UpsertAnnotationAsync(annotation, currentUserId);
+
+            this.InvalidateCache(this.CacheName);
+
+            return OperationResult<UserArtifactDto>.Success(
+                this.Mapper.Map<Annotation, AnnotationDto>(persisted));
+        }
+        catch (Exception ex)
+        {
+            this.Logger.LogError(
+                ex,
+                "Error upserting annotation artifact for document key {DocumentKey}: {Message}",
+                annotationDto.DocumentKey,
+                ex.Message);
+            return OperationResult<UserArtifactDto>.Failure("Error when upserting user artifact.");
+        }
+    }
+
     public async Task<OperationResult<IEnumerable<UserArtifactDto>>> SearchAsync(SearchArtifactsCriteria criteria)
     {
         try

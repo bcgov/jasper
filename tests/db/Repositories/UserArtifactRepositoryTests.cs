@@ -24,6 +24,7 @@ public class UserArtifactRepositoryTests
 
     private readonly Mock<IMongoDatabase> _database = new();
     private readonly Mock<IMongoCollection<BsonDocument>> _collection = new();
+    private readonly Mock<IMongoCollection<Annotation>> _annotationCollection = new();
     private readonly UserArtifactTestDbContext _context;
     private readonly UserArtifactRepository _repository;
     private FilterDefinition<BsonDocument> _capturedFilter;
@@ -33,6 +34,9 @@ public class UserArtifactRepositoryTests
         _database
             .Setup(d => d.GetCollection<BsonDocument>(CollectionNameConstants.USER_ARTIFACTS, It.IsAny<MongoCollectionSettings>()))
             .Returns(_collection.Object);
+        _database
+            .Setup(d => d.GetCollection<Annotation>(CollectionNameConstants.USER_ARTIFACTS, It.IsAny<MongoCollectionSettings>()))
+            .Returns(_annotationCollection.Object);
 
         var options = new DbContextOptionsBuilder<JasperDbContext>()
             .UseInMemoryDatabase($"user-artifact-repo-{Guid.NewGuid():N}")
@@ -89,6 +93,7 @@ public class UserArtifactRepositoryTests
         Id = AnnotationId,
         ArtifactType = ArtifactType.Annotation,
         Ent_UserId = UserId,
+        DocumentKey = "civil-document:file-1:doc-1",
         DocumentId = "doc-1",
         DocumentHash = "hash-1",
         AnnotationData = "{}"
@@ -109,6 +114,52 @@ public class UserArtifactRepositoryTests
             It.IsAny<FilterDefinition<BsonDocument>>(),
             It.IsAny<FindOptions<BsonDocument, BsonDocument>>(),
             It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task UpsertAnnotationAsync_UsesAuthenticatedUserAndDocumentKey()
+    {
+        FilterDefinition<Annotation> capturedFilter = null;
+        UpdateDefinition<Annotation> capturedUpdate = null;
+        CancellationToken capturedCancellationToken = default;
+        var annotation = CreateAnnotation();
+        annotation.AnnotationData = """{"annotations":[{"id":"new"}]}""";
+        using var cancellationSource = new CancellationTokenSource();
+        _annotationCollection
+            .Setup(c => c.FindOneAndUpdateAsync(
+                It.IsAny<FilterDefinition<Annotation>>(),
+                It.IsAny<UpdateDefinition<Annotation>>(),
+                It.IsAny<FindOneAndUpdateOptions<Annotation, Annotation>>(),
+                It.IsAny<CancellationToken>()))
+            .Callback<FilterDefinition<Annotation>, UpdateDefinition<Annotation>, FindOneAndUpdateOptions<Annotation, Annotation>, CancellationToken>(
+                (filter, update, _, cancellationToken) =>
+                {
+                    capturedFilter = filter;
+                    capturedUpdate = update;
+                    capturedCancellationToken = cancellationToken;
+                })
+            .ReturnsAsync(annotation);
+
+        var result = await _repository.UpsertAnnotationAsync(
+            annotation,
+            UserId,
+            cancellationSource.Token);
+
+        result.Should().BeSameAs(annotation);
+        capturedCancellationToken.Should().Be(cancellationSource.Token);
+        var serializer = BsonSerializer.SerializerRegistry.GetSerializer<Annotation>();
+        var args = new RenderArgs<Annotation>(serializer, BsonSerializer.SerializerRegistry);
+        var renderedFilter = capturedFilter.Render(args);
+        renderedFilter[nameof(UserArtifact.Ent_UserId)].AsString.Should().Be(UserId);
+        renderedFilter[nameof(UserArtifact.ArtifactType)].AsString.Should().Be("Annotation");
+        renderedFilter[nameof(Annotation.DocumentKey)].AsString.Should().Be(annotation.DocumentKey);
+        var renderedUpdate = capturedUpdate.Render(args);
+        renderedUpdate["$set"][nameof(Annotation.AnnotationData)].AsString
+            .Should().Be(annotation.AnnotationData);
+        renderedUpdate["$set"][nameof(Annotation.DocumentKey)].AsString
+            .Should().Be(annotation.DocumentKey);
+        var insertedId = renderedUpdate["$setOnInsert"]["_id"].AsObjectId;
+        insertedId.ToString().Should().NotBe(annotation.Id);
     }
 
     [Fact]
@@ -232,6 +283,21 @@ public class UserArtifactRepositoryTests
         }, UserId);
 
         RenderedFilter()[nameof(Annotation.DocumentId)].AsString.Should().Be("doc-1");
+    }
+
+    [Fact]
+    public async Task SearchAsync_DocumentKey_FiltersAnnotations()
+    {
+        SetupFind();
+
+        await _repository.SearchAsync(new SearchArtifactsCriteria
+        {
+            ArtifactType = ArtifactType.Annotation,
+            DocumentKey = "civil-document:file-1:doc-1"
+        }, UserId);
+
+        RenderedFilter()[nameof(Annotation.DocumentKey)].AsString
+            .Should().Be("civil-document:file-1:doc-1");
     }
 
     [Fact]

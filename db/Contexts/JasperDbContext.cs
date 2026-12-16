@@ -57,6 +57,24 @@ public class JasperDbContext(DbContextOptions<JasperDbContext> options) : DbCont
               .HasValue<Note>(ArtifactType.Note)
               .HasValue<Annotation>(ArtifactType.Annotation);
         });
+        modelBuilder.Entity<Annotation>(annotation =>
+        {
+            annotation
+                .HasIndex(
+                    a => new { a.Ent_UserId, a.DocumentKey },
+                    "ux_user_artifact_annotation_document_key")
+                .IsUnique()
+                .HasCreateIndexOptions(new MongoDB.Driver.CreateIndexOptions<Annotation>
+                {
+                    PartialFilterExpression =
+                        MongoDB.Driver.Builders<Annotation>.Filter.Eq(
+                            a => a.ArtifactType,
+                            ArtifactType.Annotation)
+                        & MongoDB.Driver.Builders<Annotation>.Filter.Gt(
+                            a => a.DocumentKey,
+                            string.Empty)
+                });
+        });
         modelBuilder.Entity<AppDocument>(ad =>
         {
             ad.HasKey(ad => ad.Id);

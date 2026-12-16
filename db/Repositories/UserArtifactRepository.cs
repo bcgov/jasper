@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using MongoDB.Bson;
@@ -16,6 +17,10 @@ namespace Scv.Db.Repositories;
 public interface IUserArtifactRepository : IRepositoryBase<UserArtifact>
 {
     Task<IEnumerable<UserArtifact>> SearchAsync(SearchArtifactsCriteria criteria, string userId);
+    Task<Annotation> UpsertAnnotationAsync(
+        Annotation annotation,
+        string userId,
+        CancellationToken cancellationToken = default);
 }
 
 public class UserArtifactRepository(JasperDbContext context, IMongoDatabase mongoDb)
@@ -84,6 +89,11 @@ public class UserArtifactRepository(JasperDbContext context, IMongoDatabase mong
             filter &= filterBuilder.Eq(nameof(Annotation.DocumentId), criteria.DocumentId);
         }
 
+        if (!string.IsNullOrWhiteSpace(criteria.DocumentKey))
+        {
+            filter &= filterBuilder.Eq(nameof(Annotation.DocumentKey), criteria.DocumentKey);
+        }
+
         if (!string.IsNullOrWhiteSpace(criteria.Content))
         {
             filter &= filterBuilder.Regex(
@@ -112,5 +122,48 @@ public class UserArtifactRepository(JasperDbContext context, IMongoDatabase mong
         }
 
         return filter;
+    }
+
+    public async Task<Annotation> UpsertAnnotationAsync(
+        Annotation annotation,
+        string userId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(annotation);
+        ArgumentException.ThrowIfNullOrWhiteSpace(userId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(annotation.DocumentKey);
+
+        // Use the MongoDB driver here since EF Core does not support atomic upserts.
+        var collection = _mongoDb.GetCollection<Annotation>(CollectionNameConstants.USER_ARTIFACTS);
+        var now = DateTime.UtcNow;
+        var filter = Builders<Annotation>.Filter.Eq(a => a.Ent_UserId, userId)
+            & Builders<Annotation>.Filter.Eq(a => a.ArtifactType, ArtifactType.Annotation)
+            & Builders<Annotation>.Filter.Eq(a => a.DocumentKey, annotation.DocumentKey);
+        var update = Builders<Annotation>.Update
+            .SetOnInsert(a => a.Id, ObjectId.GenerateNewId().ToString())
+            .SetOnInsert(a => a.Ent_Dtm, now)
+            .SetOnInsert(a => a.Ent_UserId, userId)
+            .Set(a => a.ArtifactType, ArtifactType.Annotation)
+            .Set(a => a.DocumentKey, annotation.DocumentKey)
+            .Set(a => a.DocumentId, annotation.DocumentId)
+            .Set(a => a.DocumentHash, annotation.DocumentHash)
+            .Set(a => a.DocumentSourceDate, annotation.DocumentSourceDate)
+            .Set(a => a.AnnotationData, annotation.AnnotationData)
+            .Set(a => a.IsStale, annotation.IsStale)
+            .Set(a => a.Labels, annotation.Labels)
+            .Set(a => a.Upd_Dtm, now)
+            .Set(a => a.Upd_UserId, userId)
+            .Unset(a => a.DeletedDate)
+            .Unset(a => a.DeletedByUserId);
+
+        return await collection.FindOneAndUpdateAsync(
+            filter,
+            update,
+            new FindOneAndUpdateOptions<Annotation>
+            {
+                IsUpsert = true,
+                ReturnDocument = ReturnDocument.After
+            },
+            cancellationToken);
     }
 }

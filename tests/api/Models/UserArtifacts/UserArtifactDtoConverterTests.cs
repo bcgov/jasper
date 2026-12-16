@@ -55,12 +55,13 @@ public class UserArtifactDtoConverterTests
     [InlineData("annotation")]
     public void ReadJson_Should_Create_AnnotationDto(string discriminator)
     {
-        var json = $$"""{"artifactType":"{{discriminator}}","documentId":"d1","documentHash":"h","isStale":true,"annotationData":"{\"page\":1}"}""";
+        var json = $$"""{"artifactType":"{{discriminator}}","documentKey":"civil-document:file-1:d1","documentId":"d1","documentHash":"h","isStale":true,"annotationData":"{\"page\":1}"}""";
 
         var result = JsonConvert.DeserializeObject<UserArtifactDto>(json, GetSettings());
 
         var annotation = result.Should().BeOfType<AnnotationDto>().Subject;
         annotation.ArtifactType.Should().Be(ArtifactType.Annotation);
+        annotation.DocumentKey.Should().Be("civil-document:file-1:d1");
         annotation.DocumentId.Should().Be("d1");
         annotation.DocumentHash.Should().Be("h");
         annotation.IsStale.Should().BeTrue();

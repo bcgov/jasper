@@ -44,7 +44,12 @@ public class ArtifactsControllerTests
 
     private static NoteDto GetMockNote(string id = null) => new() { Id = id, Content = "note" };
 
-    private static AnnotationDto GetMockAnnotation(string id = null) => new() { Id = id, DocumentId = "doc1" };
+    private static AnnotationDto GetMockAnnotation(string id = null) => new()
+    {
+        Id = id,
+        DocumentKey = "civil-document:file-1:doc1",
+        DocumentId = "doc1"
+    };
 
     private static ValidationResult Invalid(string message) => new([new ValidationFailure("Prop", message)]);
 
@@ -256,6 +261,81 @@ public class ArtifactsControllerTests
 
         var ok = Assert.IsType<OkObjectResult>(result);
         Assert.Same(updated, ok.Value);
+    }
+
+    #endregion
+
+    #region Upsert
+
+    [Fact]
+    public async Task Upsert_WhenDtoIsNull_ReturnsBadRequest()
+    {
+        var result = await _controller.Upsert(null);
+
+        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
+        Assert.Equal("Request body is required.", badRequest.Value);
+    }
+
+    [Fact]
+    public async Task Upsert_NewNote_ValidatesAsCreateAndReturnsOk()
+    {
+        var dto = GetMockNote();
+        SetupNoteValidation(new ValidationResult());
+        SetupBusinessRules(dto, false, OperationResult<UserArtifactDto>.Success(dto));
+        _mockService.Setup(s => s.UpsertAsync(dto))
+            .ReturnsAsync(OperationResult<UserArtifactDto>.Success(dto));
+
+        var result = await _controller.Upsert(dto);
+
+        Assert.IsType<OkObjectResult>(result);
+        _mockService.Verify(s => s.ValidateAsync(dto, false), Times.Once);
+        _mockService.Verify(s => s.UpsertAsync(dto), Times.Once);
+    }
+
+    [Fact]
+    public async Task Upsert_ExistingNote_ValidatesAsEditAndReturnsOk()
+    {
+        var dto = GetMockNote(ValidId);
+        SetupNoteValidation(new ValidationResult());
+        SetupBusinessRules(dto, true, OperationResult<UserArtifactDto>.Success(dto));
+        _mockService.Setup(s => s.UpsertAsync(dto))
+            .ReturnsAsync(OperationResult<UserArtifactDto>.Success(dto));
+
+        var result = await _controller.Upsert(dto);
+
+        Assert.IsType<OkObjectResult>(result);
+        _mockService.Verify(s => s.ValidateAsync(dto, true), Times.Once);
+    }
+
+    [Fact]
+    public async Task Upsert_Annotation_UsesDocumentIdentityInsteadOfArtifactId()
+    {
+        var dto = GetMockAnnotation();
+        SetupAnnotationValidation(new ValidationResult());
+        SetupBusinessRules(dto, false, OperationResult<UserArtifactDto>.Success(dto));
+        _mockService.Setup(s => s.UpsertAsync(dto))
+            .ReturnsAsync(OperationResult<UserArtifactDto>.Success(dto));
+
+        var result = await _controller.Upsert(dto);
+
+        Assert.IsType<OkObjectResult>(result);
+        _mockService.Verify(s => s.ValidateAsync(dto, false), Times.Once);
+        _mockService.Verify(s => s.UpsertAsync(dto), Times.Once);
+    }
+
+    [Fact]
+    public async Task Upsert_WhenPersistenceFails_ReturnsInternalServerError()
+    {
+        var dto = GetMockAnnotation();
+        SetupAnnotationValidation(new ValidationResult());
+        SetupBusinessRules(dto, false, OperationResult<UserArtifactDto>.Success(dto));
+        _mockService.Setup(s => s.UpsertAsync(dto))
+            .ReturnsAsync(OperationResult<UserArtifactDto>.Failure("upsert failed"));
+
+        var result = await _controller.Upsert(dto);
+
+        var objectResult = Assert.IsType<ObjectResult>(result);
+        Assert.Equal(StatusCodes.Status500InternalServerError, objectResult.StatusCode);
     }
 
     #endregion

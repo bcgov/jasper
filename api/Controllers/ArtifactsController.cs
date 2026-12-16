@@ -106,6 +106,44 @@ public class ArtifactsController(
         return Ok(result.Payload);
     }
 
+    [HttpPut]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status500InternalServerError)]
+    public async Task<IActionResult> Upsert(UserArtifactDto dto)
+    {
+        if (dto == null)
+        {
+            return BadRequest("Request body is required.");
+        }
+
+        var isExistingNote = dto is NoteDto && !string.IsNullOrWhiteSpace(dto.Id);
+        var basicValidation = await ValidateBasicAsync(
+            dto,
+            isExistingNote ? dto.Id : null);
+        if (!basicValidation.IsValid)
+        {
+            return BadRequest(basicValidation.Errors.Select(e => e.ErrorMessage));
+        }
+
+        var businessRulesValidation = await _artifactService.ValidateAsync(dto, isExistingNote);
+        if (!businessRulesValidation.Succeeded)
+        {
+            return BadRequest(new { error = businessRulesValidation.Errors });
+        }
+
+        var result = await _artifactService.UpsertAsync(dto);
+        if (!result.Succeeded)
+        {
+            return result.Errors.Any(e => e.Contains("not found"))
+                ? NotFound(new { error = result.Errors })
+                : StatusCode(StatusCodes.Status500InternalServerError, new { error = result.Errors });
+        }
+
+        return Ok(result.Payload);
+    }
+
     [HttpDelete("{id}")]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]

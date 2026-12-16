@@ -116,6 +116,8 @@ public class RoleSeeder(ILogger<RoleSeeder> logger) : SeederBase<JasperDbContext
             Permission.SET_DEFAULT_HOME_SCREEN,
             Permission.ADD_EDIT_OWN_NOTES_ONLY,
             Permission.VIEW_VACATION_PAYOUT,
+            Permission.SEARCH_ORDERS,
+            Permission.EXPORT_ORDERS,
         ];
     }
 

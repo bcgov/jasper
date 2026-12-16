@@ -491,6 +491,7 @@ namespace Scv.Api.Infrastructure
                 services.AddScoped<IUserArtifactService, UserArtifactService>();
                 services.AddTransient<IQuickLinkService, QuickLinkService>();
                 services.AddTransient<IOrderService, OrderService>();
+                services.AddScoped<IOrderReportingService, OrderReportingService>();
                 services.AddTransient<IRecurringJob, SyncDocumentCategoriesJob>();
                 services.AddTransient<IRecurringJob, SyncAssignedCasesJob>();
                 services.AddTransient<SendOrderNotificationJob>();

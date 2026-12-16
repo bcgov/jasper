@@ -1,4 +1,5 @@
 ﻿using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
@@ -30,6 +31,50 @@ public class OrdersController(
     private readonly IValidator<SupportingDocumentUploadRequest> _supportingDocumentUploadRequestValidator = supportingDocumentUploadRequestValidator;
     private readonly IFileUploadProcessor _fileUploadProcessor = fileUploadProcessor;
     private readonly IOrderService _orderService = orderService;
+
+    [HttpGet("search")]
+    [Authorize(AuthenticationSchemes = "SiteMinder, OpenIdConnect", Policy = nameof(ProviderAuthorizationHandler))]
+    [RequiresPermission(permissions: Permission.SEARCH_ORDERS)]
+    [ProducesResponseType(typeof(OrderSearchResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<OrderSearchResponse>> SearchOrders(
+        [FromQuery] OrderSearchRequest request,
+        [FromServices] IValidator<OrderSearchRequest> validator,
+        [FromServices] IOrderReportingService reportingService,
+        CancellationToken cancellationToken)
+    {
+        if (ModelState.Values.Any(value => value.RawValue is string[]
+            || value.AttemptedValue is { } supplied && string.IsNullOrWhiteSpace(supplied)))
+        {
+            return BadRequest(new[] { "Each supplied search parameter must have a single value." });
+        }
+
+        // The enum binder can combine comma-separated names into a different defined value.
+        var enumParameters = new[] { nameof(request.Status), nameof(request.SubmitStatus), nameof(request.SortField) };
+        if (ModelState.Any(entry => entry.Value.AttemptedValue?.Contains(',') == true
+            && enumParameters.Contains(entry.Key[(entry.Key.LastIndexOf('.') + 1)..], System.StringComparer.OrdinalIgnoreCase)))
+        {
+            return BadRequest(new[] { "Supply a single status, submit status or sort field." });
+        }
+
+        var validation = await validator.ValidateAsync(request, cancellationToken);
+        if (!validation.IsValid)
+        {
+            return BadRequest(validation.Errors.Select(error => error.ErrorMessage));
+        }
+
+        return Ok(await reportingService.SearchAsync(request, cancellationToken));
+    }
+
+    [HttpGet("search/filters")]
+    [Authorize(AuthenticationSchemes = "SiteMinder, OpenIdConnect", Policy = nameof(ProviderAuthorizationHandler))]
+    [RequiresPermission(permissions: Permission.SEARCH_ORDERS)]
+    [ProducesResponseType(typeof(OrderSearchFiltersResponse), StatusCodes.Status200OK)]
+    public async Task<ActionResult<OrderSearchFiltersResponse>> GetSearchFilters(
+        [FromServices] IOrderReportingService reportingService, CancellationToken cancellationToken)
+    {
+        return Ok(await reportingService.GetFiltersAsync(cancellationToken));
+    }
 
     /// <summary>
     /// Retrieves all orders assigned to the judge.

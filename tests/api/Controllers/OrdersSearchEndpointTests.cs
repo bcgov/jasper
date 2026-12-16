@@ -1,0 +1,305 @@
+#nullable enable
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Security.Claims;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using FluentValidation;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.Tokens;
+using Moq;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Converters;
+using Newtonsoft.Json.Serialization;
+using Scv.Api.Controllers;
+using Scv.Api.Infrastructure.Authentication;
+using Scv.Api.Infrastructure.Authorization;
+using Scv.Api.Models;
+using Scv.Api.Processors;
+using Scv.Api.Services;
+using Scv.Api.Validators.Order;
+using Scv.Core.ContractResolver;
+using Scv.Core.Helpers;
+using Scv.Db.Models;
+using Scv.Db.Repositories;
+using Scv.Models.Order;
+using Xunit;
+using PersonSearchItem = PCSSCommon.Models.PersonSearchItem;
+
+namespace tests.api.Controllers;
+
+public sealed class OrdersSearchEndpointTests
+{
+    private const string OrderId = "abcdef0123456789abcdef01";
+    private const string SearchPath = "/api/orders/search";
+    private const string FiltersPath = "/api/orders/search/filters";
+    private const int CurrentJudge = 7;
+
+    [Theory]
+    [InlineData(null, StatusCodes.Status401Unauthorized)]
+    [InlineData(SiteMinderAuthenticationHandler.SiteMinder, StatusCodes.Status403Forbidden)]
+    [InlineData(SiteMinderAuthenticationHandler.SiteMinder, StatusCodes.Status403Forbidden, Permission.EXPORT_ORDERS)]
+    [InlineData(SiteMinderAuthenticationHandler.SiteMinder, StatusCodes.Status403Forbidden, Permission.VIEW_ORDERS_DASHBOARD)]
+    [InlineData(SiteMinderAuthenticationHandler.SiteMinder, StatusCodes.Status403Forbidden, Permission.VIEW_OTHER_JUDGE_SCHEDULE)]
+    [InlineData(SiteMinderAuthenticationHandler.SiteMinder, StatusCodes.Status403Forbidden, Permission.LOCK_UNLOCK_USERS)]
+    [InlineData(SiteMinderAuthenticationHandler.SiteMinder, StatusCodes.Status200OK, Permission.SEARCH_ORDERS, Permission.EXPORT_ORDERS)]
+    [InlineData(CsoPolicies.AuthenticationScheme, StatusCodes.Status401Unauthorized)]
+    [InlineData(CsoPolicies.AuthenticationScheme, StatusCodes.Status401Unauthorized, Permission.SEARCH_ORDERS, Permission.EXPORT_ORDERS)]
+    public async Task BothRoutesEnforceSearchPermission(string? scheme, int expectedStatus, params string[] permissions)
+    {
+        await using var api = new OrdersEndpoint();
+        var principal = scheme is null ? null : User(scheme, permissions);
+        if (expectedStatus == StatusCodes.Status200OK)
+        {
+            api.Repository.Setup(repository => repository.SearchAsync(new OrderSearchCriteria(), 0, 50,
+                OrderSearchSortField.Received, true, CancellationToken.None)).ReturnsAsync(new OrderSearchPage([], 0));
+            api.Repository.Setup(repository => repository.GetAssignedJudgeOptionsAsync(CancellationToken.None))
+                .ReturnsAsync(Array.Empty<AssignedJudgeOption>());
+        }
+
+        Assert.Equal(expectedStatus, (await api.GetAsync(SearchPath, principal)).Status);
+        Assert.Equal(expectedStatus, (await api.GetAsync(FiltersPath, principal)).Status);
+        api.Repository.VerifyAll();
+        api.Repository.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(SiteMinderAuthenticationHandler.SiteMinder)]
+    [InlineData(OpenIdConnectDefaults.AuthenticationScheme)]
+    public async Task SearchPermissionAllowsBothRoutesAcrossJudges(string scheme)
+    {
+        await using var api = new OrdersEndpoint();
+        var principal = User(scheme, Permission.SEARCH_ORDERS);
+        var receivedUtc = new DateTime(2026, 1, 16, 7, 0, 0, DateTimeKind.Utc);
+        api.Repository.Setup(repository => repository.SearchAsync(new OrderSearchCriteria(), 0, 50,
+            OrderSearchSortField.Received, true, CancellationToken.None)).ReturnsAsync(new OrderSearchPage(
+            [Record(CurrentJudge, "Judge one", receivedUtc) with
+                {
+                    PriorityCode = "OTHR", UpdatedUtc = receivedUtc.AddMinutes(1), ProcessedUtc = receivedUtc.AddMinutes(2)
+                },
+                Record(12, "Judge two", null) with
+                {
+                    PackageNumber = null, OrderTypeCode = null, Status = null, SubmitStatus = null, Signed = null
+                }], 80));
+        api.Repository.Setup(repository => repository.GetAssignedJudgeOptionsAsync(CancellationToken.None))
+            .ReturnsAsync(new AssignedJudgeOption[] { new(CurrentJudge, "Judge one"), new(12, "Judge two"), new(14, "Historic judge") });
+
+        var search = await api.GetAsync(SearchPath, principal);
+        var filters = await api.GetAsync(FiltersPath, principal);
+
+        Assert.Equal(StatusCodes.Status200OK, search.Status);
+        using var searchJson = JsonDocument.Parse(search.Body);
+        Assert.Equal(2, searchJson.RootElement.EnumerateObject().Count());
+        Assert.Equal(80, searchJson.RootElement.GetProperty("totalCount").GetInt32());
+        var records = searchJson.RootElement.GetProperty("records");
+        Assert.Equal(new[] { CurrentJudge, 12 }, records.EnumerateArray().Select(row => row.GetProperty("judgeId").GetInt32()));
+        Assert.Equal(OrderId, records[0].GetProperty("orderId").GetString());
+        Assert.Equal(40, records[0].GetProperty("packageNumber").GetInt32());
+        Assert.Equal("Judge one", records[0].GetProperty("judgeName").GetString());
+        Assert.Equal("PSC", records[0].GetProperty("orderTypeCode").GetString());
+        Assert.Equal("OTHR", records[0].GetProperty("priorityCode").GetString());
+        Assert.Equal("Unapproved", records[0].GetProperty("status").GetString());
+        Assert.Equal("Pending", records[0].GetProperty("submitStatus").GetString());
+        Assert.False(records[0].GetProperty("signed").GetBoolean());
+        Assert.Equal(new DateTimeOffset(2026, 1, 16, 7, 0, 0, TimeSpan.Zero), records[0].GetProperty("receivedUtc").GetDateTimeOffset());
+        Assert.Equal(10, records[0].EnumerateObject().Count());
+        Assert.Equal(new[] { "judgeId", "judgeName", "orderId" },
+            records[1].EnumerateObject().Select(property => property.Name).OrderBy(name => name, StringComparer.Ordinal));
+
+        Assert.Equal(StatusCodes.Status200OK, filters.Status);
+        using var filtersJson = JsonDocument.Parse(filters.Body);
+        var judges = filtersJson.RootElement.GetProperty("assignedJudges");
+        Assert.Equal(new[] { CurrentJudge, 12, 14 }, judges.EnumerateArray().Select(judge => judge.GetProperty("judgeId").GetInt32()));
+        Assert.Equal("Historic judge", judges[2].GetProperty("displayName").GetString());
+    }
+
+    [Fact]
+    public async Task SearchBindsCombinedCriteriaWithoutUsingTheClientTimezone()
+    {
+        await using var api = new OrdersEndpoint();
+        var expected = new OrderSearchCriteria
+        {
+            OrderId = OrderId, PackageNumber = 40, JudgeId = 12, OrderTypeCode = "PSM", PriorityCode = "",
+            Status = OrderStatus.Unapproved, SubmitStatus = SubmitStatus.Pending, Signed = false,
+            ReceivedFromUtc = new DateTime(2026, 7, 2, 7, 0, 0, DateTimeKind.Utc),
+            ReceivedToUtcExclusive = new DateTime(2026, 7, 3, 7, 0, 0, DateTimeKind.Utc)
+        };
+        api.Repository.Setup(repository => repository.SearchAsync(expected, 20, 20, OrderSearchSortField.PackageNumber,
+            false, CancellationToken.None)).ReturnsAsync(new OrderSearchPage([], 0));
+        var query = $"?orderId={OrderId.ToUpperInvariant()}&packageNumber=40&judgeId=12&orderTypeCode=psm"
+            + "&priorityCode=NoPriority&status=0&submitStatus=0&signed=false&receivedFrom=2026-07-02"
+            + "&page=2&pageSize=20&sortField=PackageNumber&descending=false";
+
+        var response = await api.GetAsync(SearchPath, User(SiteMinderAuthenticationHandler.SiteMinder, Permission.SEARCH_ORDERS), query);
+
+        Assert.Equal(StatusCodes.Status200OK, response.Status);
+        api.Repository.Verify(repository => repository.SearchAsync(expected, 20, 20, OrderSearchSortField.PackageNumber,
+            false, CancellationToken.None), Times.Once);
+        api.Repository.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData("orderId=bad-id")]
+    [InlineData("orderId=")]
+    [InlineData("packageNumber=1.5")]
+    [InlineData("judgeId=unknown")]
+    [InlineData("orderTypeCode=PF")]
+    [InlineData("priorityCode=High")]
+    [InlineData("status=42")]
+    [InlineData("status=Pending,Approved")]
+    [InlineData("status=Pending&status=Approved")]
+    [InlineData("submitStatus=unknown")]
+    [InlineData("signed=1")]
+    [InlineData("signed=")]
+    [InlineData("receivedFrom=")]
+    [InlineData("receivedTo=2026-02-30")]
+    [InlineData("receivedFrom=2026-07-02&receivedTo=2026-07-01")]
+    [InlineData("receivedFrom=9999-12-31")]
+    [InlineData("receivedTo=9999-12-31")]
+    [InlineData("page=0")]
+    [InlineData("pageSize=-1")]
+    [InlineData("page=2147483647&pageSize=50")]
+    [InlineData("sortField=JudgeName")]
+    [InlineData("sortField=99")]
+    [InlineData("sortField=OrderId,PackageNumber")]
+    [InlineData("descending=up")]
+    public async Task InvalidSearchValuesReturnBadRequestWithoutQueryingOrders(string query)
+    {
+        await using var api = new OrdersEndpoint();
+        var response = await api.GetAsync(SearchPath, User(SiteMinderAuthenticationHandler.SiteMinder, Permission.SEARCH_ORDERS),
+            $"?{query}");
+
+        Assert.Equal(StatusCodes.Status400BadRequest, response.Status);
+        api.Repository.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ExistingListAndIdRoutesStillUseTheJudgeFacingService()
+    {
+        await using var api = new OrdersEndpoint();
+        var principal = User(SiteMinderAuthenticationHandler.SiteMinder);
+        api.Legacy.Setup(service => service.GetJudgeOrdersAsync(CurrentJudge)).ReturnsAsync(Array.Empty<OrderViewDto>());
+        api.Legacy.Setup(service => service.GetOrderByIdAsync(OrderId, CurrentJudge)).ReturnsAsync(new OrderViewDto());
+
+        Assert.Equal(StatusCodes.Status200OK, (await api.GetAsync("/api/orders", principal)).Status);
+        Assert.Equal(StatusCodes.Status200OK, (await api.GetAsync($"/api/orders/{OrderId}", principal)).Status);
+        Assert.Equal(StatusCodes.Status400BadRequest, (await api.GetAsync("/api/orders/invalid-id", principal)).Status);
+        api.Legacy.Verify(service => service.GetJudgeOrdersAsync(CurrentJudge), Times.Once);
+        api.Legacy.Verify(service => service.GetOrderByIdAsync(OrderId, CurrentJudge), Times.Once);
+        api.Repository.VerifyNoOtherCalls();
+    }
+
+    private static ClaimsPrincipal User(string scheme, params string[] permissions)
+    {
+        var claims = new List<Claim>
+        {
+            new(CustomClaimTypes.IsActive, "true"), new(CustomClaimTypes.JudgeId, CurrentJudge.ToString()),
+            new(CustomClaimTypes.Groups, "judiciary")
+        };
+        claims.AddRange(permissions.Where(code => code.Length > 0).Select(code => new Claim(CustomClaimTypes.Permission, code)));
+        var authenticationType = scheme == OpenIdConnectDefaults.AuthenticationScheme ? TokenValidationParameters.DefaultAuthenticationType : scheme;
+        return new ClaimsPrincipal(new ClaimsIdentity(claims, authenticationType));
+    }
+
+    private static OrderSearchRecord Record(int judgeId, string name, DateTime? receivedUtc) =>
+        new(OrderId, 40, judgeId, name, "PSC", null, OrderStatus.Unapproved, SubmitStatus.Pending, false,
+            receivedUtc, null, null, "File number", "Style of cause", "Location");
+
+    private sealed class OrdersEndpoint : IAsyncDisposable
+    {
+        private readonly WebApplication _app;
+        private readonly RequestDelegate _pipeline;
+        public Mock<IOrderQueryRepository> Repository { get; } = new(MockBehavior.Strict);
+        public Mock<IOrderService> Legacy { get; } = new(MockBehavior.Strict);
+
+        public OrdersEndpoint()
+        {
+            var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
+            {
+                ApplicationName = typeof(OrdersController).Assembly.GetName().Name
+            });
+            builder.Services.AddControllers().AddNewtonsoftJson(options =>
+            {
+                options.SerializerSettings.ContractResolver = new SafeContractResolver { NamingStrategy = new CamelCaseNamingStrategy() };
+                options.SerializerSettings.Converters.Add(new StringEnumConverter());
+                options.SerializerSettings.NullValueHandling = NullValueHandling.Ignore;
+            });
+            builder.Services.AddHttpContextAccessor();
+            builder.Services.AddScvAuthorization();
+            // Authenticate CSO requests before the endpoint policy evaluates its provider schemes.
+            builder.Services.AddAuthentication(options => options.DefaultAuthenticateScheme = CsoPolicies.AuthenticationScheme)
+                .AddScheme<AuthenticationSchemeOptions, RequestAuthenticationHandler>(SiteMinderAuthenticationHandler.SiteMinder, _ => { })
+                .AddScheme<AuthenticationSchemeOptions, RequestAuthenticationHandler>(OpenIdConnectDefaults.AuthenticationScheme, _ => { })
+                .AddScheme<AuthenticationSchemeOptions, RequestAuthenticationHandler>(CsoPolicies.AuthenticationScheme, _ => { });
+            builder.Services.AddScoped<IOrderReportingService, OrderReportingService>();
+            builder.Services.AddSingleton(Repository.Object);
+            builder.Services.AddSingleton(Legacy.Object);
+            builder.Services.AddSingleton(Mock.Of<IUserService>());
+            var judges = new Mock<IJudgeService>();
+            judges.Setup(service => service.GetJudges(null, null)).ReturnsAsync(Array.Empty<PersonSearchItem>());
+            builder.Services.AddSingleton(judges.Object);
+            builder.Services.AddSingleton(Mock.Of<IValidator<OrderRequestDto>>());
+            builder.Services.AddSingleton(Mock.Of<IValidator<OrderReviewDto>>());
+            builder.Services.AddSingleton(Mock.Of<IValidator<SupportingDocumentUploadRequest>>());
+            builder.Services.AddSingleton(Mock.Of<IFileUploadProcessor>());
+            builder.Services.AddScoped<IValidator<OrderSearchRequest>, OrderSearchRequestValidator>();
+            _app = builder.Build();
+
+            var pipeline = new ApplicationBuilder(_app.Services);
+            pipeline.UseRouting();
+            pipeline.UseAuthentication();
+            pipeline.UseAuthorization();
+            pipeline.UseEndpoints(endpoints => endpoints.MapControllers());
+            _pipeline = pipeline.Build();
+        }
+
+        public async Task<(int Status, string Body)> GetAsync(string path, ClaimsPrincipal? principal, string query = "")
+        {
+            await using var scope = _app.Services.CreateAsyncScope();
+            using var body = new MemoryStream();
+            var context = new DefaultHttpContext { RequestServices = scope.ServiceProvider };
+            context.Items[typeof(RequestAuthenticationHandler)] = principal;
+            context.Request.Method = HttpMethods.Get;
+            context.Request.Path = path;
+            context.Request.QueryString = new QueryString(query);
+            context.Request.Headers["X-Timezone"] = "America/Halifax";
+            context.Response.Body = body;
+            await _pipeline(context);
+            body.Position = 0;
+            using var reader = new StreamReader(body);
+            return (context.Response.StatusCode, await reader.ReadToEndAsync());
+        }
+
+        public ValueTask DisposeAsync() => _app.DisposeAsync();
+    }
+
+    private sealed class RequestAuthenticationHandler : AuthenticationHandler<AuthenticationSchemeOptions>
+    {
+        public RequestAuthenticationHandler(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger,
+            System.Text.Encodings.Web.UrlEncoder encoder) : base(options, logger, encoder)
+        {
+        }
+
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            var principal = Context.Items[typeof(RequestAuthenticationHandler)] as ClaimsPrincipal;
+            var authenticationType = principal?.Identity?.AuthenticationType;
+            var expectedType = Scheme.Name == OpenIdConnectDefaults.AuthenticationScheme
+                ? TokenValidationParameters.DefaultAuthenticationType
+                : Scheme.Name;
+            return Task.FromResult(principal is not null && authenticationType == expectedType
+                ? AuthenticateResult.Success(new AuthenticationTicket(principal, Scheme.Name))
+                : AuthenticateResult.NoResult());
+        }
+    }
+}

@@ -11,9 +11,8 @@ public sealed class OrderSearchRequest
 {
     public const string NoPriority = "NoPriority";
 
-    // Reporting presents domain priorities in reverse order, followed by the missing-priority criterion.
     internal static IEnumerable<string> PriorityCodes =>
-        Enumerable.Reverse(PriorityTypeDescriptor.PRIORITY_ORDERS).Append(NoPriority);
+        PriorityTypeDescriptor.PRIORITY_ORDERS.Append(NoPriority);
 
     public string? OrderId { get; init; }
     public int? PackageNumber { get; init; }

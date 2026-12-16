@@ -10,6 +10,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using CsvHelper;
 using FluentValidation;
+using JCCommon.Clients.LookupCodeServices;
+using LazyCache;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Builder;
@@ -208,10 +210,10 @@ public sealed class OrdersSearchEndpointTests
 
         Assert.Equal(new[] { ("PFA", "Family Order"), ("PFM", "Family Desk Order"),
             ("PSC", "Small Claims Order"), ("PSM", "Small Claims Desk Order") }, types);
-        Assert.Equal(new[] { ("OTHR", "Other"), ("CRTD", "Court Directed"),
-            ("PRO", "Protection Orders"), (OrderSearchRequest.NoPriority, "No Priority") }, priorities);
+        Assert.Equal(new[] { ("PRO", "Protection Orders"), ("CRTD", "Court Directed"),
+            ("OTHR", "Other"), (OrderSearchRequest.NoPriority, "No Priority") }, priorities);
         Assert.Equal(CourtListTypeDescriptor.ReportingTypes.Select(type => type.Code), types.Select(type => type.Code));
-        Assert.Equal(Enumerable.Reverse(PriorityTypeDescriptor.PRIORITY_ORDERS).Append(OrderSearchRequest.NoPriority),
+        Assert.Equal(PriorityTypeDescriptor.PRIORITY_ORDERS.Append(OrderSearchRequest.NoPriority),
             priorities.Select(priority => priority.Code));
         Assert.All(types, type => Assert.True(validator.Validate(new OrderSearchRequest { OrderTypeCode = type.Code }).IsValid));
         Assert.All(priorities, priority => Assert.True(validator.Validate(new OrderSearchRequest { PriorityCode = priority.Code }).IsValid));
@@ -292,6 +294,29 @@ public sealed class OrdersSearchEndpointTests
         api.Repository.Verify(repository => repository.SearchAsync(expected, 20, 20, sortField,
             descending, CancellationToken.None), Times.Once);
         api.Repository.Verify(repository => repository.ExportAsync(expected, cancellation.Token), Times.Once);
+        api.Repository.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task OnlySearchEnforcesMaximumPageSize()
+    {
+        await using var api = new OrdersEndpoint();
+        var user = User(SiteMinderAuthenticationHandler.SiteMinder, Permission.SEARCH_ORDERS, Permission.EXPORT_ORDERS);
+        api.Repository.Setup(repository => repository.SearchAsync(new OrderSearchCriteria(), 100, 100,
+            OrderSearchSortField.Received, true, CancellationToken.None)).ReturnsAsync(new OrderSearchPage([], 0));
+        api.Repository.Setup(repository => repository.ExportAsync(new OrderSearchCriteria(), CancellationToken.None))
+            .Returns(AsyncEnumerable.Empty<OrderSearchRecord>());
+
+        var atLimit = await api.GetAsync(SearchPath, user, "?page=2&pageSize=100");
+        var overLimit = await api.GetAsync(SearchPath, user, "?page=2&pageSize=101");
+        var export = await api.GetAsync(ExportPath, user, "?page=2&pageSize=101");
+
+        Assert.Equal(StatusCodes.Status200OK, atLimit.Status);
+        Assert.Equal(StatusCodes.Status400BadRequest, overLimit.Status);
+        using var errors = JsonDocument.Parse(overLimit.Body);
+        Assert.Contains("100", Assert.Single(errors.RootElement.EnumerateArray()).GetString());
+        Assert.Equal(StatusCodes.Status200OK, export.Status);
+        api.Repository.VerifyAll();
         api.Repository.VerifyNoOtherCalls();
     }
 
@@ -429,6 +454,11 @@ public sealed class OrdersSearchEndpointTests
             builder.Services.AddSingleton(Mock.Of<IValidator<SupportingDocumentUploadRequest>>());
             builder.Services.AddSingleton(Mock.Of<IFileUploadProcessor>());
             builder.Services.AddScoped<IValidator<OrderSearchRequest>, OrderSearchRequestValidator>();
+            builder.Configuration["Caching:LookupExpiryMinutes"] = "5";
+            builder.Services.AddHttpClient<LookupCodeServicesClient>();
+            builder.Services.AddSingleton<IAppCache>(new CachingService());
+            builder.Services.AddSingleton(Mock.Of<IDocumentCategoryService>());
+            builder.Services.AddScoped<LookupService>();
             _app = builder.Build();
 
             var pipeline = new ApplicationBuilder(_app.Services);

@@ -11,6 +11,7 @@ using Scv.Api.Infrastructure.Validation;
 using Scv.Api.Models;
 using Scv.Api.Processors;
 using Scv.Api.Services;
+using Scv.Api.Validators.Order;
 using Scv.Core.Helpers;
 using Scv.Core.Helpers.Extensions;
 using Scv.Core.Infrastructure;
@@ -66,7 +67,7 @@ public class OrdersController(
         [FromServices] IOrderReportingService reportingService,
         CancellationToken cancellationToken)
     {
-        var error = await ValidateSearchRequest(request, validator, cancellationToken);
+        var error = await ValidateSearchRequest(request, validator, cancellationToken, isExport: true);
         if (error is not null)
         {
             return error;
@@ -78,7 +79,7 @@ public class OrdersController(
     }
 
     private async Task<BadRequestObjectResult> ValidateSearchRequest(OrderSearchRequest request,
-        IValidator<OrderSearchRequest> validator, CancellationToken cancellationToken)
+        IValidator<OrderSearchRequest> validator, CancellationToken cancellationToken, bool isExport = false)
     {
         if (ModelState.Values.Any(value => value.RawValue is string[]
             || value.AttemptedValue is { } supplied && string.IsNullOrWhiteSpace(supplied)))
@@ -94,7 +95,13 @@ public class OrdersController(
             return BadRequest(new[] { "Supply a single status, submit status or sort field." });
         }
 
-        var validation = await validator.ValidateAsync(request, cancellationToken);
+        var context = new ValidationContext<OrderSearchRequest>(request);
+        if (isExport)
+        {
+            context.RootContextData[OrderSearchRequestValidator.ExportContextKey] = true;
+        }
+
+        var validation = await validator.ValidateAsync(context, cancellationToken);
         return validation.IsValid ? null : BadRequest(validation.Errors.Select(error => error.ErrorMessage));
     }
 

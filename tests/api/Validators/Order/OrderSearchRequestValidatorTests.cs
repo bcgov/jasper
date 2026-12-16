@@ -41,4 +41,22 @@ public sealed class OrderSearchRequestValidatorTests
 
         Assert.True(result.IsValid);
     }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(100)]
+    public void AcceptsPageSizeAtEitherBoundary(int pageSize)
+    {
+        Assert.True(_validator.Validate(new OrderSearchRequest { PageSize = pageSize }).IsValid);
+    }
+
+    [Theory]
+    [InlineData(101)]
+    [InlineData(int.MaxValue)]
+    public void RejectsPageSizeAboveMaximum(int pageSize)
+    {
+        var result = _validator.Validate(new OrderSearchRequest { PageSize = pageSize });
+
+        Assert.Equal(nameof(OrderSearchRequest.PageSize), Assert.Single(result.Errors).PropertyName);
+    }
 }

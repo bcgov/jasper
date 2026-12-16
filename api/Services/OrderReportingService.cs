@@ -114,10 +114,13 @@ public sealed class OrderReportingService(
 
     private static void WriteCsvRecord(CsvWriter csv, OrderSearchRecord record, string judgeName)
     {
+        var orderType = CourtListTypeDescriptor.ReportingTypes.FirstOrDefault(type => type.Code == record.OrderTypeCode);
+        var priorityDescription = PriorityTypeDescriptor.Describe(record.PriorityCode ?? string.Empty);
+
         WriteCsvText(csv, record.OrderId);
         csv.WriteField<int>(record.PackageNumber);
-        WriteCsvText(csv, record.OrderTypeCode);
-        WriteCsvText(csv, record.PriorityCode);
+        WriteCsvText(csv, orderType.Description ?? record.OrderTypeCode);
+        WriteCsvText(csv, priorityDescription.Length > 0 ? priorityDescription : record.PriorityCode);
         WriteCsvStatus(csv, record.Status);
         WriteCsvStatus(csv, record.SubmitStatus);
         csv.WriteField((object?)record.Signed);
@@ -138,7 +141,7 @@ public sealed class OrderReportingService(
             return;
         }
 
-        csv.WriteField(status?.ToString());
+        WriteCsvText(csv, status.HasValue ? OrderReportingDescriptions.DescribeStatus(status.Value.ToString()) : null);
     }
 
     private static void WriteCsvTimestamp(CsvWriter csv, DateTime? timestamp) =>

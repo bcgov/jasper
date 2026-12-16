@@ -12,6 +12,8 @@ namespace Scv.Api.Validators.Order;
 
 public sealed class OrderSearchRequestValidator : AbstractValidator<OrderSearchRequest>
 {
+    internal const string ExportContextKey = "OrderSearchExport";
+
     public OrderSearchRequestValidator()
     {
         RuleFor(request => request.OrderId)
@@ -31,7 +33,9 @@ public sealed class OrderSearchRequestValidator : AbstractValidator<OrderSearchR
         RuleFor(request => request.SortField).IsInEnum();
 
         RuleFor(request => request.Page).GreaterThan(0);
-        RuleFor(request => request.PageSize).GreaterThan(0);
+        RuleFor(request => request.PageSize).GreaterThan(0)
+            .LessThanOrEqualTo(100)
+            .When((_, context) => !context.RootContextData.ContainsKey(ExportContextKey), ApplyConditionTo.CurrentValidator);
         RuleFor(request => request.Page)
             .Must((request, page) => ((long)page - 1) * request.PageSize <= int.MaxValue)
             .When(request => request.Page > 0 && request.PageSize > 0)

@@ -348,7 +348,7 @@ public sealed class OrderReportingServiceTests
         Assert.Collection(rows,
             row => Assert.Equal(new[]
             {
-                first.OrderId, "0", "PSC", "OTHR", "Unapproved", "Pending", "True", "2019-01-15 23:30:00 -07:00",
+                first.OrderId, "0", "Small Claims Order", "Other", "Unapproved", "Pending", "True", "2019-01-15 23:30:00 -07:00",
                 "2019-01-16 00:30:00 -07:00", "2019-01-16 01:30:00 -07:00", "PCSS name", "123456-1", style, "Victoria"
             }, row),
             row => Assert.Equal(new[]
@@ -378,7 +378,7 @@ public sealed class OrderReportingServiceTests
         using var csv = CsvReader.Create(stream, new CsvReaderOptions { Separator = ',' });
 
         var rows = ReadCsvRows(csv);
-        Assert.Equal(new[] { "Unapproved", "Pending", "Approved", "AwaitingDocumentation", "OrderMade" }, rows.Select(row => row[4]));
+        Assert.Equal(new[] { "Unapproved", "Pending", "Approved", "Awaiting Documentation", "Order Made" }, rows.Select(row => row[4]));
         Assert.Equal(new[] { "Pending", "Sending", "Submitted", "Error", "Pending" }, rows.Select(row => row[5]));
     }
 

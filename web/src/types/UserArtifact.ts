@@ -23,6 +23,7 @@ export interface NoteArtifact extends UserArtifactBase {
 
 export interface AnnotationArtifact extends UserArtifactBase {
   artifactType: ArtifactType.ANNOTATION;
+  documentKey: string;
   documentId: string;
   documentHash: string;
   documentSourceDate?: string;
@@ -41,4 +42,5 @@ export interface SearchArtifactsCriteria {
   updatedAfter?: string;
   updatedBefore?: string;
   includeDeleted?: boolean;
+  documentKey?: string;
 }

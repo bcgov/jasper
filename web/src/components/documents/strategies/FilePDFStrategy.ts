@@ -6,6 +6,12 @@ import { FilesService } from '@/services/FilesService';
 import { usePDFViewerStore } from '@/stores';
 import { StoreDocument } from '@/stores/PDFViewerStore';
 import { inject } from 'vue';
+import {
+  AnnotationDocumentKind,
+  buildAnnotationDocumentKey,
+  createPdfDocumentHash,
+  PDFAnnotationContext,
+} from './AnnotationDocumentContext';
 
 export class FilePDFStrategy extends BaseStoreBackedPDFStrategy<
   StoreDocument,
@@ -75,6 +81,50 @@ export class FilePDFStrategy extends BaseStoreBackedPDFStrategy<
     return {
       physicalFileId: document.physicalFileId,
       isCriminal: document.request.data.isCriminal === true,
+    };
+  }
+
+  async resolveAnnotationContext(
+    rawData: StoreDocument[],
+    apiResponse: GeneratePdfResponse
+  ): Promise<PDFAnnotationContext | undefined> {
+    if (rawData.length !== 1) {
+      return undefined;
+    }
+
+    const document = rawData[0];
+    const sourceDocumentId =
+      document.documentId || document.request.data.documentId;
+    const scopeId = document.physicalFileId;
+
+    if (!sourceDocumentId || !scopeId) {
+      return undefined;
+    }
+
+    const kind = document.request.data.isCriminal
+      ? AnnotationDocumentKind.CRIMINAL_DOCUMENT
+      : AnnotationDocumentKind.CIVIL_DOCUMENT;
+
+    return {
+      documents: [
+        {
+          documentKey: buildAnnotationDocumentKey({
+            kind,
+            scopeId,
+            sourceDocumentId,
+          }),
+          sourceDocumentId,
+          documentHash: await createPdfDocumentHash(apiResponse.base64Pdf),
+          documentSourceDate: document.request.data.date?.toISOString(),
+          labels: {
+            physicalFileId: scopeId,
+            division: document.request.data.courtDivisionCd,
+            courtClassCd: document.request.data.courtClassCd,
+            documentId: sourceDocumentId,
+            isCriminal: String(document.request.data.isCriminal),
+          },
+        },
+      ],
     };
   }
 

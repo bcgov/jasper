@@ -1,6 +1,7 @@
 import { OrderReview } from '@/types';
 import type NutrientViewer from '@nutrient-sdk/viewer';
 import { Instance, ToolbarItem } from '@nutrient-sdk/viewer';
+import type { PDFAnnotationContext } from './AnnotationDocumentContext';
 
 export interface EmbeddedOutlineAwarePDFViewerStrategy<TRawData, TApiResponse> {
   createOutlineWithEmbeddedOutline(
@@ -44,6 +45,11 @@ export interface PDFViewerStrategy<
   resolveInformationContext?(
     rawData: TRawData
   ): PDFViewerInformationContext | undefined;
+
+  resolveAnnotationContext?(
+    rawData: TRawData,
+    apiResponse: TApiResponse
+  ): Promise<PDFAnnotationContext | undefined>;
 
   reviewOrder?(orderReview: OrderReview): Promise<void>;
 

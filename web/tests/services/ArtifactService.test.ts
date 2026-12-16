@@ -54,6 +54,25 @@ describe('ArtifactService', () => {
         }
       );
     });
+
+    describe('upsertArtifact', () => {
+      it('puts the artifact at the collection endpoint', async () => {
+        const artifact: NoteArtifact = {
+          artifactType: ArtifactType.NOTE,
+          labels: { physicalFileId: '123' },
+          content: 'new note',
+          tags: [],
+        };
+        (mockHttpService.put as Mock).mockResolvedValueOnce(artifact);
+
+        await service.upsertArtifact(artifact);
+
+        expect(mockHttpService.put).toHaveBeenCalledWith(
+          'api/artifacts',
+          artifact
+        );
+      });
+    });
   });
 
   describe('searchArtifacts', () => {
@@ -92,6 +111,7 @@ describe('ArtifactService', () => {
         updatedAfter: '2026-03-01T00:00:00Z',
         updatedBefore: '2026-04-01T00:00:00Z',
         includeDeleted: true,
+        documentKey: 'civil-document:file-1:document-1',
       };
 
       await service.searchArtifacts(fullCriteria);

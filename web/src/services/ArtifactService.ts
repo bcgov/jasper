@@ -35,6 +35,12 @@ export class ArtifactService extends ServiceBase {
     );
   }
 
+  upsertArtifact<TArtifact extends UserArtifact>(
+    artifact: TArtifact
+  ): Promise<TArtifact> {
+    return this.httpService.put<TArtifact>(this.baseUrl, artifact);
+  }
+
   deleteArtifact(id: string): Promise<void> {
     return this.httpService.delete<void>(
       `${this.baseUrl}/${encodeURIComponent(id)}`

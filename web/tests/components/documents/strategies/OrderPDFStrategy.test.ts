@@ -425,6 +425,65 @@ describe('OrderPDFStrategy', () => {
 
     expect(mockOrderService.getOrder).toHaveBeenCalledWith('123', 11);
   });
+
+  it('resolves a referred order annotation context for one document', async () => {
+    const order = createMockOrder('123', {
+      packageDocumentId: 'referred-1',
+      physicalFileId: 'file-1',
+      courtClass: 'A',
+    });
+    mockOrderService.getOrder.mockResolvedValue(order);
+    const strategy = new OrderPDFStrategy();
+    await strategy.initialize();
+    const document = createMockDocument(
+      'referred-1',
+      'Referred order',
+      'Group'
+    );
+    document.physicalFileId = 'file-1';
+    document.documentId = 'referred-1';
+    document.request.data.courtDivisionCd = 'R';
+    document.request.data.courtClassCd = 'A';
+
+    const context = await strategy.resolveAnnotationContext([document], {
+      base64Pdf: 'cGRm',
+      pageRanges: [{ start: 0, end: 0 }],
+    });
+
+    expect(context?.documents[0]).toMatchObject({
+      documentKey: 'order-referred-document:file-1:referred-1',
+      sourceDocumentId: 'referred-1',
+      documentHash:
+        'sha256:c35b21d6ca39aa7cc3b79a705d989f1a6e88b99ab43988d74048799e3db926a3',
+      labels: {
+        physicalFileId: 'file-1',
+        division: 'R',
+        courtClassCd: 'A',
+        documentId: 'referred-1',
+        orderId: '123',
+      },
+    });
+  });
+
+  it('does not enable annotation persistence for order supporting documents', async () => {
+    setLocationSearch('?id=123&isShowingSupportingDocs=true');
+    mockOrderService.getOrder.mockResolvedValue(
+      createMockOrder('123', {
+        packageDocumentId: 'referred-1',
+        physicalFileId: 'file-1',
+      })
+    );
+    const strategy = new OrderPDFStrategy();
+    await strategy.initialize();
+
+    await expect(
+      strategy.resolveAnnotationContext(
+        [createMockDocument('1', 'Supporting document', 'Group')],
+        { base64Pdf: 'cGRm', pageRanges: [{ start: 0, end: 0 }] }
+      )
+    ).resolves.toBeUndefined();
+  });
+
   describe('getRequiredApprovalAnnotations', () => {
     it('returns only Signature when the user has both', () => {
       mockCommonStore.userInfo = {

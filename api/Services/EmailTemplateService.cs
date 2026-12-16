@@ -46,7 +46,8 @@ public class EmailTemplateService(
             }
 
             var templateBody = Template.Parse(emailTemplate.Body);
-            var bodyData = isFailureEmail && data is not null ? EncodeFailureEmailBodyData(data) : data;
+            var encodeBody = isFailureEmail || templateName == EmailTemplate.ORDER_MANUAL_REASSIGNMENT;
+            var bodyData = encodeBody && data is not null ? EncodeEmailBodyData(data) : data;
             var body = await templateBody.RenderAsync(bodyData);
 
             var mailbox = configuration.GetNonEmptyValue("AZURE:SERVICE_ACCOUNT");
@@ -88,7 +89,7 @@ public class EmailTemplateService(
         return $"[{environment}] {subjectText}";
     }
 
-    private static ScriptObject EncodeFailureEmailBodyData(object data)
+    private static ScriptObject EncodeEmailBodyData(object data)
     {
         var bodyData = new ScriptObject();
         bodyData.Import(data);

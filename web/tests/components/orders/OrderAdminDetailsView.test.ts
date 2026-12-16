@@ -4,17 +4,23 @@ import type { OrderService } from '@/services/OrderService';
 import { useCommonStore } from '@/stores';
 import { CustomAPIError } from '@/types/ApiResponse';
 import type { UserInfo } from '@/types/common';
-import type { OrderAdminDetailsResponse } from '@/types/OrderSearch';
+import type {
+  OrderAdminDetailsResponse,
+  OrderReassignmentJudge,
+  OrderReassignmentResponse,
+} from '@/types/OrderSearch';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { createPinia } from 'pinia';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createVuetify } from 'vuetify';
-import { VAlert, VContainer } from 'vuetify/components';
+import { VAlert, VAutocomplete, VBtn, VContainer } from 'vuetify/components';
 
 const orderId = '0123456789abcdef01234567';
 const nextId = '0123456789abcdef01234568';
 const getOrderAdminDetails = vi.fn<OrderService['getOrderAdminDetails']>();
+const getOrderReassignmentJudges = vi.fn<OrderService['getOrderReassignmentJudges']>();
+const reassignOrder = vi.fn<OrderService['reassignOrder']>();
 const details: OrderAdminDetailsResponse = {
   orderId,
   packageNumber: 123,
@@ -52,9 +58,9 @@ function mountDetails({
   const wrapper = mount(OrderAdminDetailsView, {
     props: { orderId },
     global: {
-      plugins: [pinia, createVuetify({ components: { VAlert, VContainer } })],
+      plugins: [pinia, createVuetify({ components: { VAlert, VAutocomplete, VBtn, VContainer } })],
       provide: {
-        orderService: { getOrderAdminDetails },
+        orderService: { getOrderAdminDetails, getOrderReassignmentJudges, reassignOrder },
         lookupService: {
           getOrderTypes: lookup('PFM', 'Family Desk Order'),
           getOrderPriorities: lookup('CRTD', 'Court Directed'),
@@ -65,7 +71,7 @@ function mountDetails({
           getOrderSubmitStatuses: lookup('Pending', 'Pending'),
         },
       },
-      stubs: { Banner: true },
+      stubs: { Banner: true, VAutocomplete: true },
     },
   });
   return { wrapper, store };
@@ -80,6 +86,228 @@ function displayedFields(wrapper: ReturnType<typeof mountDetails>['wrapper']) {
 }
 
 enableAutoUnmount(afterEach);
+
+const reassignmentPermissions = [PERMISSIONS.VIEW_ORDER_ADMIN_DETAILS, PERMISSIONS.REASSIGN_ORDERS];
+const pendingDetails: OrderAdminDetailsResponse = { ...details, status: 'Pending', submitStatus: 'Pending' };
+const judgeOptions = [
+  { judgeId: 500, displayName: 'Assigned Judge' },
+  { judgeId: 550, displayName: 'New Judge' },
+];
+const savedAssignment: OrderReassignmentResponse = {
+  judgeId: 550,
+  judgeName: 'New Judge',
+};
+
+function mountReassignment() {
+  getOrderAdminDetails.mockResolvedValue(pendingDetails);
+  getOrderReassignmentJudges.mockResolvedValue(judgeOptions);
+  return mountDetails({ permissions: reassignmentPermissions });
+}
+
+function reassignButton(wrapper: ReturnType<typeof mountDetails>['wrapper']) {
+  return wrapper.findAllComponents(VBtn).find((button) => button.text() === 'Reassign')!;
+}
+
+describe('administrative order reassignment', () => {
+  it('requires reassignment permission even when the details are visible', async () => {
+    getOrderAdminDetails.mockResolvedValue(pendingDetails);
+    const { wrapper } = mountDetails();
+    await flushPromises();
+
+    expect(displayedFields(wrapper)['Assigned To']).toBe('Assigned Judge');
+    expect(wrapper.findComponent(VAutocomplete).exists()).toBe(false);
+    expect(getOrderReassignmentJudges).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Pending', 'Sending'],
+    ['Pending', 'Submitted'],
+    ['Pending', 'Error'],
+    ['Pending', null],
+    ['OrderMade', 'Pending'],
+    ['Approved', 'Pending'],
+    ['Unapproved', 'Pending'],
+  ])('keeps details visible and excludes reassignment for %s/%s', async (status, submitStatus) => {
+    getOrderAdminDetails.mockResolvedValue({ ...pendingDetails, status, submitStatus });
+    const { wrapper } = mountDetails({ permissions: reassignmentPermissions });
+    await flushPromises();
+
+    expect(displayedFields(wrapper)['Assigned To']).toBe('Assigned Judge');
+    expect(wrapper.findComponent(VAutocomplete).exists()).toBe(false);
+    expect(getOrderReassignmentJudges).not.toHaveBeenCalled();
+  });
+
+  it.each([550, 551])('uses eligible duplicate labels and submits judge ID %i', async (judgeId) => {
+    const { wrapper } = mountReassignment();
+    getOrderReassignmentJudges.mockResolvedValueOnce([
+      { judgeId: 500, displayName: 'Assigned Judge', email: 'assigned@example.com' },
+      { judgeId: 549, displayName: 'Assigned Judge', email: 'other-assigned@example.com' },
+      { judgeId: 550, displayName: 'Alex Smith', email: 'alex.smith@example.com' },
+      { judgeId: 551, displayName: 'Alex Smith', email: 'alex.smith2@example.com' },
+      { judgeId: 552, displayName: 'Alex Smith' },
+      { judgeId: 553, displayName: 'Jordan Jones' },
+    ]);
+    reassignOrder.mockResolvedValueOnce({ judgeId, judgeName: 'Alex Smith' });
+    await flushPromises();
+
+    const selector = wrapper.getComponent(VAutocomplete);
+    expect(selector.props('itemValue')).toBe('judgeId');
+    expect(selector.props('items')).toEqual([
+      { judgeId: 549, displayName: 'Assigned Judge' },
+      { judgeId: 550, displayName: 'Alex Smith (alex.smith@example.com)' },
+      { judgeId: 551, displayName: 'Alex Smith (alex.smith2@example.com)' },
+      { judgeId: 552, displayName: 'Alex Smith' },
+      { judgeId: 553, displayName: 'Jordan Jones' },
+    ]);
+    selector.vm.$emit('update:modelValue', judgeId);
+    await flushPromises();
+    await reassignButton(wrapper).trigger('click');
+    await flushPromises();
+
+    expect(reassignOrder).toHaveBeenCalledExactlyOnceWith(orderId, { judgeId }, expect.any(AbortSignal));
+  });
+
+  it('excludes the current assignee and submits only once after explicit action', async () => {
+    const mutation = Promise.withResolvers<OrderReassignmentResponse>();
+    reassignOrder.mockReturnValueOnce(mutation.promise);
+    getOrderAdminDetails.mockResolvedValueOnce(pendingDetails).mockResolvedValueOnce({
+      ...pendingDetails,
+      ...savedAssignment,
+    });
+    const { wrapper } = mountReassignment();
+    await flushPromises();
+
+    const selector = wrapper.getComponent(VAutocomplete);
+    expect(selector.props('items')).toEqual([judgeOptions[1]]);
+    expect(selector.props('modelValue')).toBeNull();
+    expect(reassignButton(wrapper).props('disabled')).toBe(true);
+    selector.vm.$emit('update:modelValue', 550);
+    await flushPromises();
+    expect(reassignOrder).not.toHaveBeenCalled();
+
+    const action = reassignButton(wrapper);
+    action.vm.$emit('click');
+    action.vm.$emit('click');
+    expect(reassignOrder).toHaveBeenCalledExactlyOnceWith(
+      orderId,
+      { judgeId: 550 },
+      expect.any(AbortSignal)
+    );
+    expect(displayedFields(wrapper)['Assigned To']).toBe('Assigned Judge');
+
+    mutation.resolve(savedAssignment);
+    await flushPromises();
+    expect(displayedFields(wrapper)['Assigned To']).toBe('New Judge');
+    expect(selector.props('modelValue')).toBeNull();
+    expect(wrapper.text()).toContain('Order reassigned.');
+    expect(getOrderAdminDetails).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps details visible and can retry a failed active judge listing', async () => {
+    const { wrapper } = mountReassignment();
+    getOrderReassignmentJudges.mockRejectedValueOnce(new Error('Unavailable'));
+    await flushPromises();
+
+    expect(displayedFields(wrapper)['Assigned To']).toBe('Assigned Judge');
+    expect(wrapper.text()).toContain('Unable to load active judges.');
+    const retry = wrapper.findAllComponents(VBtn).find((button) => button.text() === 'Retry');
+    await retry!.trigger('click');
+    await flushPromises();
+
+    expect(wrapper.getComponent(VAutocomplete).props('items')).toEqual([judgeOptions[1]]);
+    expect(wrapper.text()).not.toContain('Unable to load active judges.');
+  });
+
+  it('retains the previous assignee and allows another attempt when the mutation fails', async () => {
+    const { wrapper } = mountReassignment();
+    reassignOrder.mockRejectedValueOnce(new Error('Mutation failed'));
+    await flushPromises();
+    wrapper.getComponent(VAutocomplete).vm.$emit('update:modelValue', 550);
+    await flushPromises();
+    await reassignButton(wrapper).trigger('click');
+    await flushPromises();
+
+    expect(displayedFields(wrapper)['Assigned To']).toBe('Assigned Judge');
+    expect(wrapper.text()).toContain('Unable to reassign the order.');
+    expect(reassignButton(wrapper).props('disabled')).toBe(false);
+  });
+
+  it('keeps the saved assignment when the details refresh fails and retries only the read', async () => {
+    getOrderAdminDetails
+      .mockResolvedValueOnce(pendingDetails)
+      .mockRejectedValueOnce(new Error('Refresh failed'))
+      .mockResolvedValueOnce({ ...pendingDetails, ...savedAssignment });
+    reassignOrder.mockResolvedValueOnce(savedAssignment);
+    const { wrapper } = mountReassignment();
+    await flushPromises();
+
+    wrapper.getComponent(VAutocomplete).vm.$emit('update:modelValue', 550);
+    await flushPromises();
+    await reassignButton(wrapper).trigger('click');
+    await flushPromises();
+
+    expect(displayedFields(wrapper)['Assigned To']).toBe('New Judge');
+    expect(wrapper.text()).toContain('Order reassigned. Unable to refresh the order details.');
+    expect(reassignButton(wrapper).props('disabled')).toBe(true);
+    const retry = wrapper.findAllComponents(VBtn).find((button) => button.text() === 'Retry details');
+    await retry!.trigger('click');
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Order reassigned.');
+    expect(wrapper.text()).not.toContain('Unable to refresh');
+    expect(reassignOrder).toHaveBeenCalledOnce();
+  });
+
+  it.each(['route', 'permission', 'unmount'])('ignores an earlier mutation after a %s change', async (change) => {
+    const mutation = Promise.withResolvers<OrderReassignmentResponse>();
+    getOrderAdminDetails.mockResolvedValueOnce(pendingDetails).mockResolvedValueOnce({
+      ...pendingDetails, orderId: nextId, judgeName: 'Other Order Judge',
+    });
+    reassignOrder.mockReturnValueOnce(mutation.promise);
+    const { wrapper, store } = mountReassignment();
+    await flushPromises();
+
+    wrapper.getComponent(VAutocomplete).vm.$emit('update:modelValue', 550);
+    await flushPromises();
+    await reassignButton(wrapper).trigger('click');
+    const signal = reassignOrder.mock.calls[0][2];
+    if (change === 'route') {
+      await wrapper.setProps({ orderId: nextId });
+    } else if (change === 'permission') {
+      store.userInfo!.permissions = [PERMISSIONS.VIEW_ORDER_ADMIN_DETAILS];
+    } else {
+      wrapper.unmount();
+    }
+    mutation.resolve(savedAssignment);
+    await flushPromises();
+
+    expect(signal?.aborted).toBe(true);
+    expect(getOrderAdminDetails).toHaveBeenCalledTimes(change === 'route' ? 2 : 1);
+    if (change === 'route') {
+      expect(displayedFields(wrapper)['Assigned To']).toBe('Other Order Judge');
+      expect(wrapper.getComponent(VAutocomplete).props('modelValue')).toBeNull();
+    } else if (change === 'permission') {
+      expect(displayedFields(wrapper)['Assigned To']).toBe('Assigned Judge');
+      expect(wrapper.findComponent(VAutocomplete).exists()).toBe(false);
+    }
+  });
+
+  it('discards a judge list returned after reassignment access is revoked', async () => {
+    const listing = Promise.withResolvers<OrderReassignmentJudge[]>();
+    const { wrapper, store } = mountReassignment();
+    getOrderReassignmentJudges.mockReturnValueOnce(listing.promise);
+    await flushPromises();
+
+    const signal = getOrderReassignmentJudges.mock.calls[0][0];
+    store.userInfo!.permissions = [PERMISSIONS.VIEW_ORDER_ADMIN_DETAILS];
+    listing.resolve(judgeOptions);
+    await flushPromises();
+
+    expect(signal?.aborted).toBe(true);
+    expect(wrapper.findComponent(VAutocomplete).exists()).toBe(false);
+    expect(displayedFields(wrapper)['Assigned To']).toBe('Assigned Judge');
+  });
+});
 
 describe('OrderAdminDetailsView', () => {
   it('loads independently by order ID and displays the administrative details', async () => {

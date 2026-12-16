@@ -1,6 +1,9 @@
 import { Order, OrderReview } from '@/types';
 import type {
   OrderAdminDetailsResponse,
+  OrderReassignmentJudge,
+  OrderReassignmentRequest,
+  OrderReassignmentResponse,
   OrderSearchCriteria,
   OrderSearchJudgesResponse,
   OrderSearchPageOptions,
@@ -43,6 +46,30 @@ export class OrderService extends ServiceBase {
     return this.httpService.get<OrderAdminDetailsResponse>(
       `${this.baseUrl}/admin/${encodeURIComponent(orderId)}`,
       {},
+      { signal, suppressErrorNotification: true }
+    );
+  }
+
+  getOrderReassignmentJudges(
+    signal?: AbortSignal
+  ): Promise<OrderReassignmentJudge[]> {
+    return this.httpService.get<OrderReassignmentJudge[]>(
+      `${this.baseUrl}/admin/reassignment/judges`,
+      {},
+      { signal, suppressErrorNotification: true }
+    );
+  }
+
+  reassignOrder(
+    orderId: string,
+    request: OrderReassignmentRequest,
+    signal?: AbortSignal
+  ): Promise<OrderReassignmentResponse> {
+    return this.httpService.patch<OrderReassignmentResponse>(
+      `${this.baseUrl}/admin/${encodeURIComponent(orderId)}/assignment`,
+      request,
+      {},
+      'json',
       { signal, suppressErrorNotification: true }
     );
   }

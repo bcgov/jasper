@@ -14,6 +14,7 @@ namespace Scv.Api.Services
         Task<UserDto> GetByGuidWithPermissionsAsync(string guid);
         Task<UserDto> GetByIdWithPermissionsAsync(string userId);
         Task<UserDto> GetByJudgeIdAsync(int judgeId);
+        Task<Dictionary<int, string>> GetJudgeEmailsAsync(int[] judgeIds);
         Task<List<Location>> GetCourtCalendarLocations(ClaimsPrincipal user);
         Task<List<Location>> GetJudicialListingLocations(ClaimsPrincipal user);
         Task<List<Location>> GetRotaAdminLocations(ClaimsPrincipal user);

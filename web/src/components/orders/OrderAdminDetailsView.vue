@@ -16,6 +16,50 @@
         <dd>{{ value ?? '' }}</dd>
       </div>
     </dl>
+
+    <template v-if="canReassign">
+      <v-alert
+        v-if="reassignmentFeedback"
+        :type="reassignmentFeedback.type"
+        class="mt-4"
+      >
+        {{ reassignmentFeedback.message }}
+        <v-btn
+          v-if="refreshFailure"
+          variant="text"
+          :disabled="reassigning"
+          @click="retryDetails"
+        >
+          Retry details
+        </v-btn>
+      </v-alert>
+      <div v-if="isEligible" class="mt-4">
+        <v-alert v-if="judgeListStatus === 'error'" type="error" class="mb-4">
+          Unable to load active judges.
+          <v-btn variant="text" @click="loadJudges">Retry</v-btn>
+        </v-alert>
+        <v-autocomplete
+          v-model="selectedJudgeId"
+          label="New assigned judge"
+          :items="targetJudges"
+          item-title="displayName"
+          item-value="judgeId"
+          :loading="judgeListStatus === 'loading'"
+          :disabled="
+            judgeListStatus !== 'loaded' || reassigning || refreshFailure
+          "
+          clearable
+        />
+        <v-btn
+          color="primary"
+          :loading="reassigning"
+          :disabled="!canSubmit"
+          @click="reassign"
+        >
+          Reassign
+        </v-btn>
+      </div>
+    </template>
   </v-container>
 </template>
 
@@ -26,21 +70,25 @@
   import type { OrderService } from '@/services/OrderService';
   import { useCommonStore } from '@/stores';
   import { CustomAPIError } from '@/types/ApiResponse';
-  import type { LookupCode } from '@/types/common';
-  import type { OrderAdminDetailsResponse } from '@/types/OrderSearch';
+  import { OrderReviewStatus, type LookupCode } from '@/types/common';
+  import type {
+    OrderAdminDetailsResponse,
+    OrderReassignmentJudge,
+  } from '@/types/OrderSearch';
   import {
     formatOrderReportingDateTime,
     orderReportingLabel,
   } from '@/utils/orderReporting';
   import { isAxiosError } from 'axios';
-  import { computed, inject, shallowRef, watch } from 'vue';
+  import { computed, inject, ref, shallowRef, watch } from 'vue';
 
   const props = defineProps<{ orderId: string }>();
-  const orderService = inject<OrderService>('orderService');
+  const injectedOrderService = inject<OrderService>('orderService');
   const lookupService = inject<LookupService>('lookupService');
-  if (!orderService || !lookupService) {
+  if (!injectedOrderService || !lookupService) {
     throw new Error('Order details services are not available.');
   }
+  const orderService = injectedOrderService;
 
   const commonStore = useCommonStore();
   const canViewDetails = computed(() => {
@@ -57,6 +105,61 @@
     | { status: 'loading' | 'not-found' | 'error' }
     | { status: 'loaded'; details: OrderAdminDetailsResponse };
   const state = shallowRef<DetailsState | null>(null);
+  const canReassign = computed(
+    () =>
+      canViewDetails.value &&
+      commonStore.userInfo?.permissions?.includes(
+        PERMISSIONS.REASSIGN_ORDERS
+      ) === true
+  );
+  const isEligible = computed(() => {
+    if (!canReassign.value || state.value?.status !== 'loaded') return false;
+    const { orderId, status, submitStatus } = state.value.details;
+    return (
+      orderId.toLowerCase() === props.orderId.toLowerCase() &&
+      (status === OrderReviewStatus.Pending || status === 1) &&
+      (submitStatus === 'Pending' || submitStatus === 0)
+    );
+  });
+  const judges = shallowRef<OrderReassignmentJudge[]>([]);
+  const judgeListStatus = ref<'idle' | 'loading' | 'loaded' | 'error'>('idle');
+  const selectedJudgeId = ref<number | null>(null);
+  const reassigning = ref(false);
+  const refreshFailure = ref(false);
+  const reassignmentFeedback = shallowRef<{
+    type: 'success' | 'warning' | 'error';
+    message: string;
+  } | null>(null);
+  let reassignmentScope: AbortController | undefined;
+
+  const targetJudges = computed(() => {
+    const currentJudge =
+      state.value?.status === 'loaded' ? state.value.details.judgeId : null;
+    const candidates = judges.value.filter(
+      ({ judgeId }) => judgeId !== currentJudge
+    );
+    const nameCounts = new Map<string, number>();
+    for (const { displayName } of candidates) {
+      nameCounts.set(displayName, (nameCounts.get(displayName) ?? 0) + 1);
+    }
+    return candidates.map(({ judgeId, displayName, email }) => ({
+      judgeId,
+      displayName:
+        email && (nameCounts.get(displayName) ?? 0) > 1
+          ? `${displayName} (${email})`
+          : displayName,
+    }));
+  });
+  const canSubmit = computed(
+    () =>
+      isEligible.value &&
+      !reassigning.value &&
+      !refreshFailure.value &&
+      judgeListStatus.value === 'loaded' &&
+      targetJudges.value.some(
+        ({ judgeId }) => judgeId === selectedJudgeId.value
+      )
+  );
   const lookups = shallowRef({
     types: [] as LookupCode[],
     priorities: [] as LookupCode[],
@@ -124,17 +227,149 @@
         }
       } catch (error) {
         if (request.signal.aborted) return;
-        const response =
-          error instanceof CustomAPIError && isAxiosError(error.originalError)
-            ? error.originalError.response
-            : undefined;
         state.value = {
-          status: response?.status === 404 ? 'not-found' : 'error',
+          status: responseStatus(error) === 404 ? 'not-found' : 'error',
         };
       }
     },
     { immediate: true, flush: 'sync' }
   );
+
+  watch(
+    [() => props.orderId, canReassign],
+    ([, allowed], _, onCleanup) => {
+      selectedJudgeId.value = null;
+      judges.value = [];
+      judgeListStatus.value = 'idle';
+      reassigning.value = false;
+      refreshFailure.value = false;
+      reassignmentFeedback.value = null;
+      reassignmentScope = undefined;
+      if (!allowed) return;
+
+      const scope = new AbortController();
+      reassignmentScope = scope;
+      onCleanup(() => scope.abort());
+    },
+    { immediate: true, flush: 'sync' }
+  );
+
+  async function loadJudges() {
+    const signal = reassignmentScope?.signal;
+    if (
+      !isEligible.value ||
+      !signal ||
+      signal.aborted ||
+      judgeListStatus.value === 'loading'
+    )
+      return;
+    judgeListStatus.value = 'loading';
+    try {
+      const candidates = await orderService.getOrderReassignmentJudges(signal);
+      if (signal.aborted) return;
+      judges.value = candidates;
+      judgeListStatus.value = 'loaded';
+    } catch {
+      if (!signal.aborted) judgeListStatus.value = 'error';
+    }
+  }
+
+  watch(isEligible, (eligible) => {
+    if (eligible && judgeListStatus.value === 'idle') void loadJudges();
+  });
+
+  function responseStatus(error: unknown) {
+    return error instanceof CustomAPIError && isAxiosError(error.originalError)
+      ? error.originalError.response?.status
+      : undefined;
+  }
+
+  async function refreshDetails(orderId: string, signal: AbortSignal) {
+    try {
+      const details = await orderService.getOrderAdminDetails(orderId, signal);
+      if (!signal.aborted) {
+        state.value = { status: 'loaded', details };
+        refreshFailure.value = false;
+        reassignmentFeedback.value = {
+          type: 'success',
+          message: 'Order reassigned.',
+        };
+      }
+    } catch {
+      if (signal.aborted) return;
+      refreshFailure.value = true;
+      reassignmentFeedback.value = {
+        type: 'warning',
+        message: 'Order reassigned. Unable to refresh the order details.',
+      };
+    }
+  }
+
+  async function retryDetails() {
+    const signal = reassignmentScope?.signal;
+    if (reassigning.value || !refreshFailure.value || !signal || signal.aborted)
+      return;
+    reassigning.value = true;
+    try {
+      await refreshDetails(props.orderId, signal);
+    } finally {
+      if (!signal.aborted) reassigning.value = false;
+    }
+  }
+
+  async function reassign() {
+    const signal = reassignmentScope?.signal;
+    const judgeId = selectedJudgeId.value;
+    const orderId = props.orderId;
+    if (
+      !canSubmit.value ||
+      judgeId == null ||
+      state.value?.status !== 'loaded' ||
+      !signal ||
+      signal.aborted
+    )
+      return;
+
+    const details = state.value.details;
+    reassigning.value = true;
+    reassignmentFeedback.value = null;
+    try {
+      const assignment = await orderService.reassignOrder(
+        orderId,
+        { judgeId },
+        signal
+      );
+      if (signal.aborted) return;
+
+      state.value = {
+        status: 'loaded',
+        details: { ...details, ...assignment },
+      };
+      selectedJudgeId.value = null;
+      reassignmentFeedback.value = {
+        type: 'success',
+        message: 'Order reassigned.',
+      };
+      await refreshDetails(orderId, signal);
+    } catch (error) {
+      if (signal.aborted) return;
+      const status = responseStatus(error);
+      if (status === 404) {
+        state.value = { status: 'not-found' };
+        selectedJudgeId.value = null;
+      } else {
+        reassignmentFeedback.value = {
+          type: 'error',
+          message:
+            status === 503
+              ? 'The active judge listing is unavailable. Try again.'
+              : 'Unable to reassign the order.',
+        };
+      }
+    } finally {
+      if (!signal.aborted) reassigning.value = false;
+    }
+  }
 
   watch(
     canViewDetails,

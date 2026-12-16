@@ -136,6 +136,45 @@ public class OrdersController(
         return Ok(details);
     }
 
+    [HttpGet("admin/reassignment/judges")]
+    [Authorize(AuthenticationSchemes = "SiteMinder, OpenIdConnect", Policy = nameof(ProviderAuthorizationHandler))]
+    [RequiresPermission(permissions: Permission.REASSIGN_ORDERS)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [ProducesResponseType(typeof(OrderReassignmentJudge[]), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    public async Task<ActionResult<OrderReassignmentJudge[]>> GetReassignmentJudges(CancellationToken cancellationToken)
+    {
+        var result = await _orderService.GetReassignmentJudgesAsync(cancellationToken);
+        return result.Succeeded
+            ? Ok(result.Payload)
+            : StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = result.Errors });
+    }
+
+    [HttpPatch("admin/{id}/assignment")]
+    [Authorize(AuthenticationSchemes = "SiteMinder, OpenIdConnect", Policy = nameof(ProviderAuthorizationHandler))]
+    [RequiresPermission(permissions: Permission.REASSIGN_ORDERS)]
+    [ProducesResponseType(typeof(OrderReassignmentResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    public async Task<ActionResult<OrderReassignmentResponse>> ReassignOrder([FromRoute, ObjectId] string id,
+        [FromBody] OrderReassignmentRequest request, CancellationToken cancellationToken)
+    {
+        var result = await _orderService.ReassignOrderAsync(id, request, User.UserId(), cancellationToken);
+        if (result.Succeeded)
+        {
+            return Ok(result.Payload);
+        }
+
+        var status = result.Errors.FirstOrDefault() switch
+        {
+            OrderService.ReassignmentOrderNotFound => StatusCodes.Status404NotFound,
+            OrderService.ReassignmentListingUnavailable => StatusCodes.Status503ServiceUnavailable,
+            _ => StatusCodes.Status400BadRequest
+        };
+        return StatusCode(status, new { error = result.Errors });
+    }
+
     /// <summary>
     /// Retrieves all orders assigned to the judge.
     /// </summary>

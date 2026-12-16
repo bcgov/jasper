@@ -114,6 +114,17 @@ public class UserService(
         return Mapper.Map<UserDto>(result.Single());
     }
 
+    public async Task<Dictionary<int, string>> GetJudgeEmailsAsync(int[] judgeIds)
+    {
+        var ids = Array.ConvertAll(judgeIds, id => (int?)id);
+        var users = await Repo.FindAsync(user => ids.Contains(user.JudgeId));
+        return users.GroupBy(user => user.JudgeId)
+            .Where(group => group.Count() == 1)
+            .Select(group => group.Single())
+            .Where(user => !string.IsNullOrWhiteSpace(user.Email))
+            .ToDictionary(user => user.JudgeId.Value, user => user.Email.Trim());
+    }
+
     private async Task<UserDto> PopulateUserPermissionsAndRolesAsync(UserDto user)
     {
         // Find user's groups

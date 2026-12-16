@@ -54,6 +54,21 @@ export interface OrderAdminDetailsResponse extends OrderSearchRow {
   location?: string | null;
 }
 
+export interface OrderReassignmentJudge {
+  judgeId: number;
+  displayName: string;
+  email?: string | null;
+}
+
+export interface OrderReassignmentRequest {
+  judgeId: number;
+}
+
+export interface OrderReassignmentResponse {
+  judgeId: number;
+  judgeName: string;
+}
+
 export interface OrderSearchJudgesResponse {
   assignedJudges: {
     judgeId: number;

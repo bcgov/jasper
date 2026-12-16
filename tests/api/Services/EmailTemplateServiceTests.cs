@@ -117,6 +117,38 @@ public class EmailTemplateServiceTests
                 && body.Contains("The order was not sent to CSO.")), null, null, null), Times.Once);
     }
 
+    [Theory]
+    [InlineData(true, "Admin<&> Name", "Priority Order (Urgent)  Victoria & Area 12-3 has been manually assigned to you.")]
+    [InlineData(false, null, "Order Victoria & Area 12-3 has been manually assigned to you.")]
+    public async Task ManualReassignmentEmail_RendersAnEncodedBodyAndUsesSupportCc(
+        bool isPriority, string administratorName, string subject)
+    {
+        _mockEmailTemplateRepo.Setup(repo => repo.FindAsync(It.IsAny<Expression<Func<EmailTemplate, bool>>>()))
+            .ReturnsAsync((Expression<Func<EmailTemplate, bool>> filter) =>
+                EmailTemplate.ALL_EMAIL_TEMPLATES.Where(filter.Compile()));
+
+        await _emailTemplateService.SendEmailTemplateAsync(EmailTemplate.ORDER_MANUAL_REASSIGNMENT,
+            "judge@example.com", new
+            {
+                JudgeName = "A & B",
+                AdministratorName = administratorName,
+                LocationName = "Victoria & Area",
+                CaseFileNumber = "12-3",
+                IsPriority = isPriority,
+                PriorityTypeDesc = "Urgent",
+                SupportAccount = "support@example.com"
+            });
+
+        var assignmentText = administratorName is null
+            ? "manually assigned to you by an administrator."
+            : "manually assigned to you by an administrator (Admin&lt;&amp;&gt; Name).";
+        _mockEmailService.Verify(service => service.SendEmailAsync(
+            It.IsAny<string>(), "judge@example.com", subject,
+            It.Is<string>(body => body.Contains(assignmentText) && body.Contains("A &amp; B") &&
+                body.Contains("Victoria &amp; Area")), null,
+            It.Is<IEnumerable<string>>(cc => cc.SequenceEqual(new[] { "support@example.com" })), null), Times.Once);
+    }
+
     [Fact]
     public async Task SendEmailTemplateAsync_WithNonExistentTemplate_LogsWarningAndDoesNotSendEmail()
     {

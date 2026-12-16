@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Claims;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -38,8 +39,10 @@ using Scv.Api.Services;
 using Scv.Api.Validators.Order;
 using Scv.Core.ContractResolver;
 using Scv.Core.Helpers;
+using Scv.Core.Infrastructure;
 using Scv.Db.Models;
 using Scv.Db.Repositories;
+using Scv.Models.AccessControlManagement;
 using Scv.Models.Order;
 using Xunit;
 using PersonSearchItem = PCSSCommon.Models.PersonSearchItem;
@@ -55,6 +58,8 @@ public sealed class OrdersSearchEndpointTests
     private const string AdminDetailsPath = "/api/orders/admin/";
     private const string CodesPath = "/api/codes/orders/";
     private const int CurrentJudge = 7;
+    private const string ReassignmentJudgesPath = "/api/orders/admin/reassignment/judges";
+    private const string ReassignmentBody = """{"judgeId":21}""";
 
     [Theory]
     [InlineData(null, StatusCodes.Status401Unauthorized)]
@@ -487,6 +492,88 @@ public sealed class OrdersSearchEndpointTests
         api.Repository.VerifyNoOtherCalls();
     }
 
+    [Theory]
+    [InlineData(Permission.VIEW_ORDER_ADMIN_DETAILS)]
+    [InlineData(Permission.SEARCH_ORDERS)]
+    [InlineData("")]
+    public async Task ReassignmentRequiresItsOwnPermission(string permission)
+    {
+        await using var api = new OrdersEndpoint();
+        var user = User(OpenIdConnectDefaults.AuthenticationScheme, permission);
+
+        Assert.Equal(403, (await api.GetAsync(ReassignmentJudgesPath, user)).Status);
+        Assert.Equal(403, (await api.GetAsync(AdminDetailsPath + OrderId + "/assignment",
+            user, method: HttpMethods.Patch, jsonBody: ReassignmentBody)).Status);
+        api.Legacy.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ReassignmentUsesTheAuthenticatedJasperIdAndIgnoresClientIdentity()
+    {
+        const string administratorId = "abcdef0123456789abcdef02";
+        const string body = """{"judgeId":21,"administratorUserId":"client","administratorName":"Client Name"}""";
+        await using var api = new OrdersEndpoint();
+        var user = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim(CustomClaimTypes.Groups, "judiciary"),
+            new Claim(CustomClaimTypes.IsActive, "true"),
+            new Claim(CustomClaimTypes.UserId, administratorId),
+            new Claim(ClaimTypes.NameIdentifier, "identity-provider-subject"),
+            new Claim(CustomClaimTypes.Permission, Permission.REASSIGN_ORDERS)
+        ], TokenValidationParameters.DefaultAuthenticationType));
+        api.Users.Setup(service => service.GetByIdWithPermissionsAsync(administratorId))
+            .ReturnsAsync(new UserDto { IsActive = true, Permissions = [Permission.REASSIGN_ORDERS] });
+        api.Legacy.Setup(service => service.GetReassignmentJudgesAsync(default))
+            .ReturnsAsync(OperationResult<OrderReassignmentJudge[]>.Success([new(21, "Active Judge")]));
+        api.Legacy.Setup(service => service.ReassignOrderAsync(OrderId, new(21), administratorId, default))
+            .ReturnsAsync(OperationResult<OrderReassignmentResponse>.Success(new(21, "Active Judge")));
+
+        var judges = await api.GetAsync(ReassignmentJudgesPath, user);
+        var response = await api.GetAsync(AdminDetailsPath + OrderId + "/assignment", user, "?judgeId=987",
+            method: HttpMethods.Patch, jsonBody: body);
+
+        Assert.Equal(200, judges.Status);
+        Assert.Contains("Active Judge", judges.Body);
+        Assert.Equal(200, response.Status);
+        using var json = JsonDocument.Parse(response.Body);
+        Assert.Equal(21, json.RootElement.GetProperty("judgeId").GetInt32());
+        Assert.Equal("Active Judge", json.RootElement.GetProperty("judgeName").GetString());
+        api.Legacy.VerifyAll();
+    }
+
+    [Theory]
+    [InlineData("invalid", ReassignmentBody)]
+    [InlineData("", ReassignmentBody)]
+    [InlineData(OrderId, """{"judgeId":0}""")]
+    public async Task ReassignmentRejectsMalformedRequestsBeforeCallingTheService(string id, string body)
+    {
+        await using var api = new OrdersEndpoint();
+        var user = User(OpenIdConnectDefaults.AuthenticationScheme, Permission.REASSIGN_ORDERS);
+
+        var response = await api.GetAsync(AdminDetailsPath + id + "/assignment", user,
+            method: HttpMethods.Patch, jsonBody: body);
+
+        Assert.Equal(id.Length == 0 ? 404 : 400, response.Status);
+        api.Legacy.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData("Order not found.", 404)]
+    [InlineData("Only pending orders with pending submission can be reassigned.", 400)]
+    [InlineData("The active judge listing is unavailable.", 503)]
+    public async Task ReassignmentDistinguishesMissingIneligibleAndUnavailableOrders(string error, int status)
+    {
+        await using var api = new OrdersEndpoint();
+        var user = User(SiteMinderAuthenticationHandler.SiteMinder, Permission.REASSIGN_ORDERS);
+        api.Legacy.Setup(service => service.ReassignOrderAsync(OrderId, new(21), null, default))
+            .ReturnsAsync(OperationResult<OrderReassignmentResponse>.Failure(error));
+
+        var response = await api.GetAsync(AdminDetailsPath + OrderId + "/assignment", user,
+            method: HttpMethods.Patch, jsonBody: ReassignmentBody);
+
+        Assert.Equal(status, response.Status);
+    }
+
     private static ClaimsPrincipal User(string scheme, params string[] permissions)
     {
         var claims = new List<Claim>
@@ -510,6 +597,7 @@ public sealed class OrdersSearchEndpointTests
         public Mock<IOrderQueryRepository> Repository { get; } = new(MockBehavior.Strict);
         public Mock<IOrderService> Legacy { get; } = new(MockBehavior.Strict);
         public Mock<IJudgeService> Judges { get; } = new(MockBehavior.Strict);
+        public Mock<IUserService> Users { get; } = new();
 
         public OrdersEndpoint()
         {
@@ -537,7 +625,7 @@ public sealed class OrdersSearchEndpointTests
             builder.Services.AddScoped<IOrderReportingService, OrderReportingService>();
             builder.Services.AddSingleton(Repository.Object);
             builder.Services.AddSingleton(Legacy.Object);
-            builder.Services.AddSingleton(Mock.Of<IUserService>());
+            builder.Services.AddSingleton(Users.Object);
             Judges.Setup(service => service.GetJudges(null, null)).ReturnsAsync(Array.Empty<PersonSearchItem>());
             builder.Services.AddSingleton(Judges.Object);
             builder.Services.AddSingleton(Mock.Of<IValidator<OrderRequestDto>>());
@@ -562,13 +650,21 @@ public sealed class OrdersSearchEndpointTests
         }
 
         public async Task<(int Status, string Body, string? ContentType, string Disposition, string CacheControl)> GetAsync(
-            string path, ClaimsPrincipal? principal, string query = "", CancellationToken cancellationToken = default)
+            string path, ClaimsPrincipal? principal, string query = "", CancellationToken cancellationToken = default,
+            string method = "GET", string? jsonBody = null)
         {
             await using var scope = _app.Services.CreateAsyncScope();
             using var body = new MemoryStream();
             var context = new DefaultHttpContext { RequestServices = scope.ServiceProvider };
             context.Items[typeof(RequestAuthenticationHandler)] = principal;
-            context.Request.Method = HttpMethods.Get;
+            context.Request.Method = method;
+            using var requestBody = new MemoryStream(jsonBody is null ? [] : Encoding.UTF8.GetBytes(jsonBody));
+            if (jsonBody != null)
+            {
+                context.Request.ContentType = "application/json";
+                context.Request.ContentLength = requestBody.Length;
+                context.Request.Body = requestBody;
+            }
             context.Request.Path = path;
             context.Request.QueryString = new QueryString(query);
             context.RequestAborted = cancellationToken;

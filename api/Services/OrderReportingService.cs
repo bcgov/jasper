@@ -2,9 +2,13 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using CsvHelper;
 using Microsoft.Extensions.Logging;
 using MongoDB.Bson;
 using PCSSCommon.Models;
@@ -18,6 +22,7 @@ namespace Scv.Api.Services;
 public interface IOrderReportingService
 {
     Task<OrderSearchResponse> SearchAsync(OrderSearchRequest request, CancellationToken cancellationToken);
+    Task<Stream> ExportAsync(OrderSearchRequest request, CancellationToken cancellationToken);
     Task<OrderSearchFiltersResponse> GetFiltersAsync(CancellationToken cancellationToken);
 }
 
@@ -26,6 +31,19 @@ public sealed class OrderReportingService(
     IJudgeService judgeService,
     ILogger<OrderReportingService> logger) : IOrderReportingService
 {
+    private const string FormulaTriggers = "=+-@\t\r\n";
+    private const char FormulaEscape = '\'';
+    private static readonly CsvWriterOptions ExportOptions = new()
+    {
+        Separator = ',',
+        NewLine = "\r\n",
+        FormatProvider = CultureInfo.InvariantCulture,
+        WriteByteOrderMark = true,
+        Injection = CsvInjection.Escape,
+        InjectionCharacters = FormulaTriggers,
+        InjectionEscape = FormulaEscape
+    };
+
     public async Task<OrderSearchResponse> SearchAsync(OrderSearchRequest request, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -50,6 +68,106 @@ public sealed class OrderReportingService(
 
         cancellationToken.ThrowIfCancellationRequested();
         return new OrderSearchResponse(records, page.TotalCount);
+    }
+
+    public async Task<Stream> ExportAsync(OrderSearchRequest request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var criteria = MapCriteria(request);
+        var judgesTask = GetJudgesAsync();
+        var stream = new MemoryStream();
+        try
+        {
+            await using (var csv = CsvWriter.Create(stream, ExportOptions, leaveOpen: true))
+            {
+                csv.WriteHeader("ID", "Package #", "Type", "Priority", "Status", "Submit Status", "Signed",
+                    "Received Date/Time", "Updated Date/Time", "Processed Date/Time", "Judge Assigned To",
+                    "File Number", "Style of Cause", "Location");
+
+                await using var orders = repository.ExportAsync(criteria, cancellationToken).GetAsyncEnumerator(cancellationToken);
+                var hasRecord = await orders.MoveNextAsync();
+                var judgeNames = BuildJudgeNameLookup(await judgesTask.WaitAsync(cancellationToken));
+                while (hasRecord)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var record = orders.Current;
+                    var judgeName = ResolveJudgeName(judgeNames, record.JudgeId, record.PersistedJudgeName);
+                    WriteCsvRecord(csv, record, judgeName);
+                    await csv.EndRecordAsync(cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    hasRecord = await orders.MoveNextAsync();
+                }
+
+                await csv.FlushAsync(cancellationToken);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            stream.Position = 0;
+            return stream;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    private static void WriteCsvRecord(CsvWriter csv, OrderSearchRecord record, string judgeName)
+    {
+        WriteCsvText(csv, record.OrderId);
+        csv.WriteField<int>(record.PackageNumber);
+        WriteCsvText(csv, record.OrderTypeCode);
+        WriteCsvText(csv, record.PriorityCode);
+        WriteCsvStatus(csv, record.Status);
+        WriteCsvStatus(csv, record.SubmitStatus);
+        csv.WriteField((object?)record.Signed);
+        WriteCsvTimestamp(csv, record.ReceivedUtc);
+        WriteCsvTimestamp(csv, record.UpdatedUtc);
+        WriteCsvTimestamp(csv, record.ProcessedUtc);
+        WriteCsvText(csv, judgeName);
+        WriteCsvText(csv, record.FileNumber);
+        WriteCsvText(csv, record.StyleOfCause);
+        WriteCsvText(csv, record.Location);
+    }
+
+    private static void WriteCsvStatus<T>(CsvWriter csv, T? status) where T : struct, Enum
+    {
+        if (status is { } value && !Enum.IsDefined(value))
+        {
+            csv.WriteField(Convert.ToInt32(value, CultureInfo.InvariantCulture));
+            return;
+        }
+
+        csv.WriteField(status?.ToString());
+    }
+
+    private static void WriteCsvTimestamp(CsvWriter csv, DateTime? timestamp) =>
+        csv.WriteField<DateTimeOffset>(ToReportTimestamp(timestamp)?.ToOffset(BcTimeZone.Instance.BaseUtcOffset),
+            "yyyy-MM-dd HH:mm:ss zzz");
+
+    private static void WriteCsvText(CsvWriter csv, string? value)
+    {
+        // CsvHelper checks only the first ASCII character. Apply its escape to obscured and full-width triggers too.
+        if (!string.IsNullOrEmpty(value) && !FormulaTriggers.Contains(value[0]))
+        {
+            foreach (var character in value.EnumerateRunes())
+            {
+                if (character.Value is '＝' or '＋' or '－' or '＠'
+                    || (character.IsAscii && FormulaTriggers.Contains((char)character.Value)))
+                {
+                    csv.WriteField(FormulaEscape + value, CsvQuoting.Always);
+                    return;
+                }
+
+                if (!Rune.IsWhiteSpace(character) && !Rune.IsControl(character)
+                    && Rune.GetUnicodeCategory(character) != UnicodeCategory.Format)
+                {
+                    break;
+                }
+            }
+        }
+
+        csv.WriteField(value);
     }
 
     public async Task<OrderSearchFiltersResponse> GetFiltersAsync(CancellationToken cancellationToken)

@@ -4,8 +4,10 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using CsvHelper;
 using Microsoft.Extensions.Logging;
 using Moq;
 using PCSSCommon.Models;
@@ -297,6 +299,275 @@ public sealed class OrderReportingServiceTests
         var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reporting);
         Assert.Equal(cancellation.Token, error.CancellationToken);
         listing.SetResult([]);
+    }
+
+    [Fact]
+    public async Task ExportWritesEveryRowInRepositoryOrderWithTheExactColumnsAndBcTimes()
+    {
+        var received = new DateTime(2019, 1, 16, 6, 30, 0, DateTimeKind.Utc);
+        var style = "Émilie, \"Applicant\"\r\nand 李";
+        var first = Row(7, "Persisted") with
+        {
+            OrderId = "abcdef0123456789abcdef09", PackageNumber = 0, OrderTypeCode = "PSC", PriorityCode = "OTHR",
+            Status = OrderStatus.Unapproved, SubmitStatus = SubmitStatus.Pending, Signed = true, ReceivedUtc = received,
+            UpdatedUtc = DateTime.SpecifyKind(received.AddHours(1), DateTimeKind.Unspecified),
+            ProcessedUtc = DateTime.SpecifyKind(received.AddHours(2), DateTimeKind.Local),
+            FileNumber = "123456-1", StyleOfCause = style, Location = "Victoria"
+        };
+        var second = Row(8, "Historical name") with
+        {
+            OrderId = "abcdef0123456789abcdef08", PackageNumber = 0, OrderTypeCode = "Legacy type",
+            PriorityCode = "Legacy priority", Status = (OrderStatus)(-1), SubmitStatus = (SubmitStatus)42,
+            Signed = false, ReceivedUtc = received
+        };
+        _repository.Setup(repository => repository.ExportAsync(new OrderSearchCriteria(), CancellationToken.None))
+            .Returns(new[] { first, second, Row(null, null) }.ToAsyncEnumerable());
+        _judges.Setup(judges => judges.GetJudges(null, null)).ReturnsAsync(new[]
+        {
+            new PersonSearchItem { PersonId = 7, FullName = "PCSS name" },
+            new PersonSearchItem { PersonId = 8, FullName = " " }
+        });
+
+        using var stream = await _service.ExportAsync(new OrderSearchRequest
+        {
+            Page = 3, PageSize = 1, SortField = OrderSearchSortField.PackageNumber, Descending = false
+        }, CancellationToken.None);
+
+        Assert.Equal(0, stream.Position);
+        var preamble = new byte[3];
+        stream.ReadExactly(preamble);
+        Assert.Equal(new byte[] { 0xef, 0xbb, 0xbf }, preamble);
+        stream.Position = 0;
+        using var csv = CsvReader.Create(stream, new CsvReaderOptions { Separator = ',' }, leaveOpen: true);
+        Assert.Equal(new[]
+        {
+            "ID", "Package #", "Type", "Priority", "Status", "Submit Status", "Signed", "Received Date/Time",
+            "Updated Date/Time", "Processed Date/Time", "Judge Assigned To", "File Number", "Style of Cause", "Location"
+        }, csv.Headers.ToArray());
+        var rows = ReadCsvRows(csv);
+        Assert.Collection(rows,
+            row => Assert.Equal(new[]
+            {
+                first.OrderId, "0", "PSC", "OTHR", "Unapproved", "Pending", "True", "2019-01-15 23:30:00 -07:00",
+                "2019-01-16 00:30:00 -07:00", "2019-01-16 01:30:00 -07:00", "PCSS name", "123456-1", style, "Victoria"
+            }, row),
+            row => Assert.Equal(new[]
+            {
+                second.OrderId, "0", "Legacy type", "Legacy priority", "-1", "42", "False", "2019-01-15 23:30:00 -07:00",
+                "", "", "Historical name", "", "", ""
+            }, row),
+            row => Assert.Equal(new[] { OrderId, "", "", "", "", "", "", "", "", "", "", "", "", "" }, row));
+        _repository.Verify(repository => repository.ExportAsync(new OrderSearchCriteria(), CancellationToken.None), Times.Once);
+        _repository.VerifyNoOtherCalls();
+        _judges.Verify(judges => judges.GetJudges(null, null), Times.Once);
+    }
+
+    [Fact]
+    public async Task ExportUsesTheAdministrativeNamesForAllDefinedStatuses()
+    {
+        OrderStatus[] statuses = Enum.GetValues<OrderStatus>();
+        SubmitStatus[] submitStatuses = Enum.GetValues<SubmitStatus>();
+        var records = statuses.Select((status, index) => Row(null, null) with
+        {
+            Status = status, SubmitStatus = submitStatuses[index % submitStatuses.Length]
+        });
+        _repository.Setup(repository => repository.ExportAsync(new OrderSearchCriteria(), CancellationToken.None))
+            .Returns(records.ToAsyncEnumerable());
+
+        using var stream = await _service.ExportAsync(new(), CancellationToken.None);
+        using var csv = CsvReader.Create(stream, new CsvReaderOptions { Separator = ',' });
+
+        var rows = ReadCsvRows(csv);
+        Assert.Equal(new[] { "Unapproved", "Pending", "Approved", "AwaitingDocumentation", "OrderMade" }, rows.Select(row => row[4]));
+        Assert.Equal(new[] { "Pending", "Sending", "Submitted", "Error", "Pending" }, rows.Select(row => row[5]));
+    }
+
+    [Theory]
+    [InlineData("=1+1", true)]
+    [InlineData("+1", true)]
+    [InlineData("-1", true)]
+    [InlineData("@SUM(1)", true)]
+    [InlineData("\tordinary", true)]
+    [InlineData("\rtest", true)]
+    [InlineData("\ntest", true)]
+    [InlineData("  =1+1", true)]
+    [InlineData(" \v@SUM(1)", true)]
+    [InlineData("\u00a0\u200b+1", true)]
+    [InlineData("\ufeff-1", true)]
+    [InlineData("＝1+1", true)]
+    [InlineData("ordinary,\"=1+1\"\ntext", false)]
+    [InlineData("  ordinary", false)]
+    public async Task ExportProtectsUntrustedCsvTextWithoutChangingSafeFields(string value, bool escaped)
+    {
+        var record = Row(null, value) with
+        {
+            PackageNumber = -1, Signed = false, OrderTypeCode = value, PriorityCode = value,
+            FileNumber = value, StyleOfCause = value, Location = value
+        };
+        _repository.Setup(repository => repository.ExportAsync(new OrderSearchCriteria(), CancellationToken.None))
+            .Returns(new[] { record }.ToAsyncEnumerable());
+
+        using var stream = await _service.ExportAsync(new(), CancellationToken.None);
+        using var csv = CsvReader.Create(stream, new CsvReaderOptions { Separator = ',' });
+
+        var expected = escaped ? "'" + value : value;
+        Assert.Equal(new[] { OrderId, "-1", expected, expected, "", "", "False", "", "", "", expected, expected, expected, expected },
+            Assert.Single(ReadCsvRows(csv)));
+    }
+
+    [Fact]
+    public async Task ExportKeepsIndividualPersistedNamesWhenPcssFails()
+    {
+        _judges.Setup(judges => judges.GetJudges(null, null)).ThrowsAsync(new TimeoutException());
+        _repository.Setup(repository => repository.ExportAsync(new OrderSearchCriteria(), CancellationToken.None))
+            .Returns(new[] { Row(7, "First stored name"), Row(7, "Second stored name") }.ToAsyncEnumerable());
+
+        using var stream = await _service.ExportAsync(new(), CancellationToken.None);
+        using var csv = CsvReader.Create(stream, new CsvReaderOptions { Separator = ',' });
+
+        Assert.Equal(new[] { "First stored name", "Second stored name" }, ReadCsvRows(csv).Select(row => row[10]));
+        _judges.Verify(judges => judges.GetJudges(null, null), Times.Once);
+        _repository.Verify(repository => repository.GetAssignedJudgeOptionsAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExportReadsTheFirstRecordWhilePcssIsPendingAndDisposesTheEnumerator(bool cancelRequest)
+    {
+        using var cancellation = new CancellationTokenSource();
+        var listing = new TaskCompletionSource<IEnumerable<PersonSearchItem>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lookupStarted = false;
+        var reads = 0;
+        var disposed = false;
+        _judges.Setup(judges => judges.GetJudges(null, null)).Callback(() => lookupStarted = true).Returns(listing.Task);
+        _repository.Setup(repository => repository.ExportAsync(new OrderSearchCriteria(), cancellation.Token)).Returns(ReadOrders());
+
+        var export = _service.ExportAsync(new(), cancellation.Token);
+
+        Assert.True(lookupStarted);
+        Assert.Equal(1, reads);
+        Assert.False(export.IsCompleted);
+        if (cancelRequest)
+        {
+            cancellation.Cancel();
+            var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => export);
+            Assert.Equal(cancellation.Token, exception.CancellationToken);
+            Assert.Equal(1, reads);
+        }
+
+        listing.SetResult([new PersonSearchItem { PersonId = 7, FullName = "Current" }]);
+        if (!cancelRequest)
+        {
+            using var stream = await export;
+            using var csv = CsvReader.Create(stream, new CsvReaderOptions { Separator = ',' });
+            Assert.Equal(new[] { "Current", "Unresolved judge" }, ReadCsvRows(csv).Select(row => row[10]));
+            Assert.Equal(2, reads);
+        }
+
+        Assert.True(disposed);
+        _judges.Verify(judges => judges.GetJudges(null, null), Times.Once);
+
+        async IAsyncEnumerable<OrderSearchRecord> ReadOrders([EnumeratorCancellation] CancellationToken token = default)
+        {
+            try
+            {
+                await Task.CompletedTask;
+                Assert.True(lookupStarted);
+                Assert.Equal(cancellation.Token, token);
+                reads++;
+                yield return Row(7, "Original");
+                reads++;
+                yield return Row(8, "Unresolved judge");
+            }
+            finally
+            {
+                disposed = true;
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ExportCancellationDuringEnumerationDisposesTheEnumeratorWithoutReturningCsv()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var secondReadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pendingRead = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var orders = new Mock<IAsyncEnumerable<OrderSearchRecord>>();
+        var enumerator = new Mock<IAsyncEnumerator<OrderSearchRecord>>();
+        orders.Setup(records => records.GetAsyncEnumerator(cancellation.Token)).Returns(enumerator.Object);
+        enumerator.SetupGet(records => records.Current).Returns(Row(null, null));
+        enumerator.SetupSequence(records => records.MoveNextAsync())
+            .Returns(ValueTask.FromResult(true))
+            .Returns(() =>
+            {
+                var read = pendingRead.Task.WaitAsync(cancellation.Token);
+                secondReadStarted.SetResult();
+                return new ValueTask<bool>(read);
+            });
+        enumerator.Setup(records => records.DisposeAsync()).Returns(ValueTask.CompletedTask);
+        _repository.Setup(repository => repository.ExportAsync(new OrderSearchCriteria(), cancellation.Token))
+            .Returns(orders.Object);
+
+        var export = _service.ExportAsync(new(), cancellation.Token);
+        Assert.Same(secondReadStarted.Task, await Task.WhenAny(secondReadStarted.Task, export));
+        cancellation.Cancel();
+
+        var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => export);
+        Assert.Equal(cancellation.Token, exception.CancellationToken);
+        Assert.True(export.IsCanceled);
+        enumerator.Verify(records => records.DisposeAsync(), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExportDisposesTheEnumeratorAndFailsWithoutReturningPartialCsv(bool invalidTimestamp)
+    {
+        var databaseError = new InvalidOperationException("Database failed while reading orders");
+        var disposed = false;
+        _repository.Setup(repository => repository.ExportAsync(new OrderSearchCriteria(), CancellationToken.None)).Returns(ReadOrders());
+
+        if (invalidTimestamp)
+        {
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => _service.ExportAsync(new(), CancellationToken.None));
+        }
+        else
+        {
+            Assert.Same(databaseError, await Assert.ThrowsAsync<InvalidOperationException>(() => _service.ExportAsync(new(), CancellationToken.None)));
+        }
+
+        Assert.True(disposed);
+
+        async IAsyncEnumerable<OrderSearchRecord> ReadOrders()
+        {
+            try
+            {
+                await Task.CompletedTask;
+                yield return Row(null, null);
+                if (invalidTimestamp)
+                {
+                    yield return Row(null, null) with { ReceivedUtc = DateTime.MinValue };
+                }
+
+                throw databaseError;
+            }
+            finally
+            {
+                disposed = true;
+            }
+        }
+    }
+
+    private static List<string[]> ReadCsvRows(CsvReader csv)
+    {
+        var rows = new List<string[]>();
+        while (csv.Read())
+        {
+            rows.Add(Enumerable.Range(0, csv.FieldCount).Select(csv.GetString).ToArray());
+        }
+
+        return rows;
     }
 
     private Moq.Language.Flow.ISetup<IOrderQueryRepository, Task<OrderSearchPage>> SetupSearch() =>

@@ -43,6 +43,40 @@ public class OrdersController(
         [FromServices] IOrderReportingService reportingService,
         CancellationToken cancellationToken)
     {
+        var error = await ValidateSearchRequest(request, validator, cancellationToken);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        return Ok(await reportingService.SearchAsync(request, cancellationToken));
+    }
+
+    [HttpGet("search/export")]
+    [Authorize(AuthenticationSchemes = "SiteMinder, OpenIdConnect", Policy = nameof(ProviderAuthorizationHandler))]
+    [RequiresPermission(false, Permission.SEARCH_ORDERS, Permission.EXPORT_ORDERS)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [ProducesResponseType(typeof(FileStreamResult), StatusCodes.Status200OK, "text/csv")]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> ExportOrders(
+        [FromQuery] OrderSearchRequest request,
+        [FromServices] IValidator<OrderSearchRequest> validator,
+        [FromServices] IOrderReportingService reportingService,
+        CancellationToken cancellationToken)
+    {
+        var error = await ValidateSearchRequest(request, validator, cancellationToken);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        var csv = await reportingService.ExportAsync(request, cancellationToken);
+        return File(csv, "text/csv; charset=utf-8", "orders.csv");
+    }
+
+    private async Task<BadRequestObjectResult> ValidateSearchRequest(OrderSearchRequest request,
+        IValidator<OrderSearchRequest> validator, CancellationToken cancellationToken)
+    {
         if (ModelState.Values.Any(value => value.RawValue is string[]
             || value.AttemptedValue is { } supplied && string.IsNullOrWhiteSpace(supplied)))
         {
@@ -58,12 +92,7 @@ public class OrdersController(
         }
 
         var validation = await validator.ValidateAsync(request, cancellationToken);
-        if (!validation.IsValid)
-        {
-            return BadRequest(validation.Errors.Select(error => error.ErrorMessage));
-        }
-
-        return Ok(await reportingService.SearchAsync(request, cancellationToken));
+        return validation.IsValid ? null : BadRequest(validation.Errors.Select(error => error.ErrorMessage));
     }
 
     [HttpGet("search/filters")]

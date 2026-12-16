@@ -8,11 +8,13 @@ using System.Security.Claims;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using CsvHelper;
 using FluentValidation;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -24,6 +26,7 @@ using Newtonsoft.Json.Serialization;
 using Scv.Api.Controllers;
 using Scv.Api.Infrastructure.Authentication;
 using Scv.Api.Infrastructure.Authorization;
+using Scv.Api.Infrastructure.Middleware;
 using Scv.Api.Models;
 using Scv.Api.Processors;
 using Scv.Api.Services;
@@ -43,6 +46,7 @@ public sealed class OrdersSearchEndpointTests
     private const string OrderId = "abcdef0123456789abcdef01";
     private const string SearchPath = "/api/orders/search";
     private const string FiltersPath = "/api/orders/search/filters";
+    private const string ExportPath = "/api/orders/search/export";
     private const int CurrentJudge = 7;
 
     [Theory]
@@ -69,6 +73,47 @@ public sealed class OrdersSearchEndpointTests
 
         Assert.Equal(expectedStatus, (await api.GetAsync(SearchPath, principal)).Status);
         Assert.Equal(expectedStatus, (await api.GetAsync(FiltersPath, principal)).Status);
+        api.Repository.VerifyAll();
+        api.Repository.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(null, StatusCodes.Status401Unauthorized)]
+    [InlineData(SiteMinderAuthenticationHandler.SiteMinder, StatusCodes.Status403Forbidden)]
+    [InlineData(SiteMinderAuthenticationHandler.SiteMinder, StatusCodes.Status403Forbidden, Permission.SEARCH_ORDERS)]
+    [InlineData(SiteMinderAuthenticationHandler.SiteMinder, StatusCodes.Status403Forbidden, Permission.EXPORT_ORDERS)]
+    [InlineData(SiteMinderAuthenticationHandler.SiteMinder, StatusCodes.Status403Forbidden, Permission.VIEW_ORDERS_DASHBOARD,
+        Permission.VIEW_OTHER_JUDGE_SCHEDULE, Permission.LOCK_UNLOCK_USERS)]
+    [InlineData(SiteMinderAuthenticationHandler.SiteMinder, StatusCodes.Status200OK, Permission.SEARCH_ORDERS, Permission.EXPORT_ORDERS)]
+    [InlineData(OpenIdConnectDefaults.AuthenticationScheme, StatusCodes.Status200OK, Permission.SEARCH_ORDERS, Permission.EXPORT_ORDERS)]
+    [InlineData(CsoPolicies.AuthenticationScheme, StatusCodes.Status401Unauthorized)]
+    [InlineData(CsoPolicies.AuthenticationScheme, StatusCodes.Status401Unauthorized, Permission.SEARCH_ORDERS, Permission.EXPORT_ORDERS)]
+    public async Task ExportRequiresBothReportingPermissionsAndProviderAuthentication(string? scheme, int expectedStatus,
+        params string[] permissions)
+    {
+        await using var api = new OrdersEndpoint();
+        var principal = scheme is null ? null : User(scheme, permissions);
+        if (expectedStatus == StatusCodes.Status200OK)
+        {
+            api.Repository.Setup(repository => repository.ExportAsync(new OrderSearchCriteria(), CancellationToken.None))
+                .Returns(AsyncEnumerable.Empty<OrderSearchRecord>());
+        }
+
+        var export = await api.GetAsync(ExportPath, principal);
+
+        Assert.Equal(expectedStatus, export.Status);
+        if (expectedStatus == StatusCodes.Status200OK)
+        {
+            Assert.Equal("text/csv; charset=utf-8", export.ContentType);
+            var disposition = System.Net.Http.Headers.ContentDispositionHeaderValue.Parse(export.Disposition);
+            Assert.Equal("attachment", disposition.DispositionType);
+            Assert.Equal("orders.csv", disposition.FileNameStar);
+            Assert.Contains("no-store", export.CacheControl);
+            using var csv = CsvReader.FromText(export.Body, new CsvReaderOptions { Separator = ',' });
+            Assert.Equal(14, csv.Headers.Count);
+            Assert.False(csv.Read());
+        }
+
         api.Repository.VerifyAll();
         api.Repository.VerifyNoOtherCalls();
     }
@@ -124,9 +169,10 @@ public sealed class OrdersSearchEndpointTests
     }
 
     [Fact]
-    public async Task SearchBindsCombinedCriteriaWithoutUsingTheClientTimezone()
+    public async Task SearchAndExportBindTheSameCombinedCriteriaWithoutUsingTheClientTimezone()
     {
         await using var api = new OrdersEndpoint();
+        using var cancellation = new CancellationTokenSource();
         var expected = new OrderSearchCriteria
         {
             OrderId = OrderId, PackageNumber = 40, JudgeId = 12, OrderTypeCode = "PSM", PriorityCode = "",
@@ -136,15 +182,50 @@ public sealed class OrdersSearchEndpointTests
         };
         api.Repository.Setup(repository => repository.SearchAsync(expected, 20, 20, OrderSearchSortField.PackageNumber,
             false, CancellationToken.None)).ReturnsAsync(new OrderSearchPage([], 0));
+        api.Repository.Setup(repository => repository.ExportAsync(expected, cancellation.Token))
+            .Returns(new[] { Record(12, "Persisted judge", expected.ReceivedFromUtc) }.ToAsyncEnumerable());
         var query = $"?orderId={OrderId.ToUpperInvariant()}&packageNumber=40&judgeId=12&orderTypeCode=psm"
             + "&priorityCode=NoPriority&status=0&submitStatus=0&signed=false&receivedFrom=2026-07-02"
             + "&page=2&pageSize=20&sortField=PackageNumber&descending=false";
 
-        var response = await api.GetAsync(SearchPath, User(SiteMinderAuthenticationHandler.SiteMinder, Permission.SEARCH_ORDERS), query);
+        var user = User(SiteMinderAuthenticationHandler.SiteMinder, Permission.SEARCH_ORDERS, Permission.EXPORT_ORDERS);
+        var export = await api.GetAsync(ExportPath, user, query, cancellation.Token);
+        var search = await api.GetAsync(SearchPath, user, query);
 
-        Assert.Equal(StatusCodes.Status200OK, response.Status);
+        Assert.Equal(StatusCodes.Status200OK, export.Status);
+        Assert.Equal(StatusCodes.Status200OK, search.Status);
+        using var csv = CsvReader.FromText(export.Body, new CsvReaderOptions { Separator = ',' });
+        Assert.True(csv.Read());
+        Assert.Equal(OrderId, csv.GetString("ID"));
+        Assert.Equal("2026-07-02 00:00:00 -07:00", csv.GetString("Received Date/Time"));
+        Assert.False(csv.Read());
         api.Repository.Verify(repository => repository.SearchAsync(expected, 20, 20, OrderSearchSortField.PackageNumber,
             false, CancellationToken.None), Times.Once);
+        api.Repository.Verify(repository => repository.ExportAsync(expected, cancellation.Token), Times.Once);
+        api.Repository.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ExportDatabaseFailureReturnsAnErrorWithoutAnAttachment()
+    {
+        await using var api = new OrdersEndpoint();
+        var orders = new Mock<IAsyncEnumerable<OrderSearchRecord>>();
+        var enumerator = new Mock<IAsyncEnumerator<OrderSearchRecord>>();
+        orders.Setup(records => records.GetAsyncEnumerator(CancellationToken.None)).Returns(enumerator.Object);
+        enumerator.Setup(records => records.MoveNextAsync())
+            .Returns(() => ValueTask.FromException<bool>(new IOException("Database read failed")));
+        enumerator.Setup(records => records.DisposeAsync()).Returns(ValueTask.CompletedTask);
+        api.Repository.Setup(repository => repository.ExportAsync(new OrderSearchCriteria(), CancellationToken.None))
+            .Returns(orders.Object);
+        var user = User(SiteMinderAuthenticationHandler.SiteMinder, Permission.SEARCH_ORDERS, Permission.EXPORT_ORDERS);
+
+        var response = await api.GetAsync(ExportPath, user);
+
+        Assert.Equal(StatusCodes.Status500InternalServerError, response.Status);
+        Assert.Equal("application/json", response.ContentType);
+        Assert.Empty(response.Disposition);
+        enumerator.Verify(records => records.MoveNextAsync(), Times.Once);
+        api.Repository.VerifyAll();
         api.Repository.VerifyNoOtherCalls();
     }
 
@@ -159,6 +240,7 @@ public sealed class OrdersSearchEndpointTests
     [InlineData("status=Pending,Approved")]
     [InlineData("status=Pending&status=Approved")]
     [InlineData("submitStatus=unknown")]
+    [InlineData("submitStatus=Sending,Submitted")]
     [InlineData("signed=1")]
     [InlineData("signed=")]
     [InlineData("receivedFrom=")]
@@ -173,13 +255,16 @@ public sealed class OrdersSearchEndpointTests
     [InlineData("sortField=99")]
     [InlineData("sortField=OrderId,PackageNumber")]
     [InlineData("descending=up")]
-    public async Task InvalidSearchValuesReturnBadRequestWithoutQueryingOrders(string query)
+    public async Task InvalidSearchAndExportValuesReturnBadRequestWithoutQueryingOrders(string query)
     {
         await using var api = new OrdersEndpoint();
-        var response = await api.GetAsync(SearchPath, User(SiteMinderAuthenticationHandler.SiteMinder, Permission.SEARCH_ORDERS),
-            $"?{query}");
+        var user = User(SiteMinderAuthenticationHandler.SiteMinder, Permission.SEARCH_ORDERS, Permission.EXPORT_ORDERS);
+        var search = await api.GetAsync(SearchPath, user, $"?{query}");
+        var export = await api.GetAsync(ExportPath, user, $"?{query}");
 
-        Assert.Equal(StatusCodes.Status400BadRequest, response.Status);
+        Assert.Equal(StatusCodes.Status400BadRequest, search.Status);
+        Assert.Equal(StatusCodes.Status400BadRequest, export.Status);
+        Assert.Empty(export.Disposition);
         api.Repository.VerifyNoOtherCalls();
     }
 
@@ -235,6 +320,7 @@ public sealed class OrdersSearchEndpointTests
                 options.SerializerSettings.NullValueHandling = NullValueHandling.Ignore;
             });
             builder.Services.AddHttpContextAccessor();
+            builder.Services.AddDbContext<ScvDbContext>(options => options.UseInMemoryDatabase(Guid.NewGuid().ToString()));
             builder.Services.AddScvAuthorization();
             // Authenticate CSO requests before the endpoint policy evaluates its provider schemes.
             builder.Services.AddAuthentication(options => options.DefaultAuthenticateScheme = CsoPolicies.AuthenticationScheme)
@@ -256,6 +342,7 @@ public sealed class OrdersSearchEndpointTests
             _app = builder.Build();
 
             var pipeline = new ApplicationBuilder(_app.Services);
+            pipeline.UseMiddleware<ErrorHandlingMiddleware>();
             pipeline.UseRouting();
             pipeline.UseAuthentication();
             pipeline.UseAuthorization();
@@ -263,7 +350,8 @@ public sealed class OrdersSearchEndpointTests
             _pipeline = pipeline.Build();
         }
 
-        public async Task<(int Status, string Body)> GetAsync(string path, ClaimsPrincipal? principal, string query = "")
+        public async Task<(int Status, string Body, string? ContentType, string Disposition, string CacheControl)> GetAsync(
+            string path, ClaimsPrincipal? principal, string query = "", CancellationToken cancellationToken = default)
         {
             await using var scope = _app.Services.CreateAsyncScope();
             using var body = new MemoryStream();
@@ -272,12 +360,14 @@ public sealed class OrdersSearchEndpointTests
             context.Request.Method = HttpMethods.Get;
             context.Request.Path = path;
             context.Request.QueryString = new QueryString(query);
+            context.RequestAborted = cancellationToken;
             context.Request.Headers["X-Timezone"] = "America/Halifax";
             context.Response.Body = body;
             await _pipeline(context);
             body.Position = 0;
             using var reader = new StreamReader(body);
-            return (context.Response.StatusCode, await reader.ReadToEndAsync());
+            return (context.Response.StatusCode, await reader.ReadToEndAsync(), context.Response.ContentType,
+                context.Response.Headers.ContentDisposition.ToString(), context.Response.Headers.CacheControl.ToString());
         }
 
         public ValueTask DisposeAsync() => _app.DisposeAsync();

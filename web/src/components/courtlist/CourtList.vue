@@ -32,6 +32,13 @@
     </v-card>
   </v-expand-transition>
   <v-container>
+    <v-alert v-if="notesLoadError" type="error" class="mb-3">
+      {{ notesLoadError }}
+      <v-btn variant="text" :disabled="notesLoading" @click="loadNotes">
+        Retry
+      </v-btn>
+    </v-alert>
+    <div v-if="notesLoading" class="mb-3">Loading notes...</div>
     <v-skeleton-loader class="my-1" type="table" :loading="searchingRequest">
       <court-list-table-search
         v-if="cardTablePairings.length"
@@ -90,8 +97,8 @@
     elevation="8"
     @click="
       () => {
+        selectNoteAppearance(null);
         showNotesDrawer = true;
-        selectedNoteAppearance = null;
       }
     "
     @mouseenter="launcherHovered = true"
@@ -103,7 +110,6 @@
   </v-btn>
 
   <v-navigation-drawer
-    v-if="hasAnyNotes"
     v-model="showNotesDrawer"
     location="left"
     permanent
@@ -116,6 +122,7 @@
           :icon="mdiClose"
           variant="text"
           color="primary"
+          :disabled="notesSaving"
           @click.stop="showNotesDrawer = false"
         />
         <div class="drawer-prepend-copy">
@@ -129,19 +136,26 @@
 
     <template #default>
       <div class="drawer-body">
-        <!-- <v-sheet class="drawer-hero ma-3 pa-4" rounded="xl" color="primary">
-          <div class="d-flex align-center justify-space-between ga-3">
-            <div>
-              <div class="text-overline text-white">Court List</div>
-              <div class="text-h6 text-white font-weight-bold">Notes</div>
-              <div class="text-body-2 text-white">Browse, highlight, and edit notes.</div>
-            </div>
-            <v-chip color="white" variant="flat">
-              {{ totalNotesCount }}
-            </v-chip>
-          </div>
-        </v-sheet> -->
-
+        <v-alert v-if="notesError" type="error" class="ma-3">
+          {{ notesError }}
+        </v-alert>
+        <v-alert
+          v-if="
+            selectedNoteAppearance && !getNoteLabels(selectedNoteAppearance)
+          "
+          type="warning"
+          class="ma-3"
+        >
+          Notes are unavailable because this appearance is missing required file
+          information.
+        </v-alert>
+        <v-alert
+          v-if="selectedNoteAppearance?.scheduleNoteTxt"
+          type="info"
+          class="ma-3"
+        >
+          Court schedule note: {{ selectedNoteAppearance.scheduleNoteTxt }}
+        </v-alert>
         <div class="notes-panels-wrap">
           <v-expansion-panels variant="accordion" v-model="openPanels">
             <v-expansion-panel rounded="xl">
@@ -164,7 +178,8 @@
                         {
                           'note-list-item--active':
                             entry.appearanceId ===
-                            selectedNoteAppearance?.appearanceId,
+                            (selectedNoteAppearance &&
+                              getAppearanceKey(selectedNoteAppearance)),
                         },
                       ]"
                       rounded="lg"
@@ -173,7 +188,7 @@
                       @mouseleave="hoveredAppearanceId = null"
                     >
                       <v-list-item-title class="text-body-2 text-wrap">
-                        {{ entry.text }}
+                        {{ entry.content }}
                       </v-list-item-title>
                       <v-list-item-subtitle class="text-wrap">
                         {{ entry.context }}
@@ -235,38 +250,6 @@
                   <v-chip size="small" color="secondary" variant="tonal">
                     {{ selectedNoteContext.status }}
                   </v-chip>
-                  <v-chip
-                    v-for="(chip, i) in currentChips"
-                    :key="i"
-                    size="small"
-                    color="success"
-                    variant="tonal"
-                    closable
-                    @click:close="removeChip(i)"
-                  >
-                    {{ chip }}
-                  </v-chip>
-                  <div class="d-flex align-center ga-1 chip-add-row">
-                    <v-text-field
-                      v-model="newChipText"
-                      density="compact"
-                      variant="outlined"
-                      hide-details
-                      placeholder="Add tag..."
-                      class="chip-input"
-                      @keydown.enter.prevent="addChip"
-                    />
-                    <v-btn
-                      size="x-small"
-                      icon
-                      color="primary"
-                      variant="tonal"
-                      :disabled="!newChipText.trim()"
-                      @click="addChip"
-                    >
-                      <v-icon :icon="mdiPlus" />
-                    </v-btn>
-                  </div>
                 </div>
               </v-col>
             </v-row>
@@ -289,13 +272,33 @@
                   auto-grow
                   rows="2"
                   class="mb-2"
+                  :disabled="notesSaving"
+                />
+                <v-combobox
+                  v-model="editingNoteTags"
+                  label="Tags"
+                  multiple
+                  chips
+                  closable-chips
+                  class="mb-2"
+                  :disabled="notesSaving"
                 />
 
                 <div class="d-flex ga-2 justify-end">
-                  <v-btn size="small" variant="tonal" @click="cancelEditNote">
+                  <v-btn
+                    size="small"
+                    variant="tonal"
+                    :disabled="notesSaving"
+                    @click="cancelEditNote"
+                  >
                     Cancel
                   </v-btn>
-                  <v-btn size="small" color="primary" @click="saveEditedNote">
+                  <v-btn
+                    size="small"
+                    color="primary"
+                    :disabled="notesBusy || !editingNoteText.trim()"
+                    @click="saveEditedNote"
+                  >
                     Save
                   </v-btn>
                 </div>
@@ -304,13 +307,14 @@
               <template v-else>
                 <div class="d-flex align-center justify-space-between mb-1">
                   <div class="text-caption text-grey">
-                    {{ note.date }}
+                    {{ formatNoteDate(note) }}
                   </div>
                   <div class="d-flex ga-1">
                     <v-btn
                       size="x-small"
                       variant="text"
                       icon
+                      :disabled="notesBusy || !note.id"
                       @click="startEditNote(note.id)"
                     >
                       <v-icon :icon="mdiPencilOutline" />
@@ -319,13 +323,22 @@
                       size="x-small"
                       variant="text"
                       icon
+                      :disabled="notesBusy || !note.id"
                       @click="deleteNote(note.id)"
                     >
                       <v-icon :icon="mdiDeleteOutline" />
                     </v-btn>
                   </div>
                 </div>
-                <div class="text-body-2 note-html">{{ note.text }}</div>
+                <div class="text-body-2 note-html">{{ note.content }}</div>
+                <div
+                  v-if="note.tags?.length"
+                  class="d-flex flex-wrap ga-1 mt-2"
+                >
+                  <v-chip v-for="tag in note.tags" :key="tag" size="small">
+                    {{ tag }}
+                  </v-chip>
+                </div>
               </template>
             </v-card-text>
           </v-card>
@@ -341,14 +354,23 @@
             rows="2"
             variant="outlined"
             hide-details="auto"
-            :disabled="!selectedNoteAppearance"
+            :disabled="!canSaveNote"
+          />
+          <v-combobox
+            v-model="newNoteTags"
+            label="Tags"
+            multiple
+            chips
+            closable-chips
+            class="mt-2"
+            :disabled="!canSaveNote"
           />
 
           <v-btn
             block
             color="primary"
             class="mt-2"
-            :disabled="!selectedNoteAppearance"
+            :disabled="!canSaveNote || !newNote.trim()"
             @click="saveNote"
           >
             Save Note
@@ -361,7 +383,7 @@
 
 <script setup lang="ts">
   import shared from '@/components/shared';
-  import { CourtListService } from '@/services';
+  import { ArtifactService, CourtListService } from '@/services';
   import { useCommonStore } from '@/stores';
   import { ApiResponse } from '@/types/ApiResponse';
   import { DivisionEnum } from '@/types/common';
@@ -372,6 +394,7 @@
     CourtRoomDetail,
   } from '@/types/courtlist';
   import { DocumentRequestType } from '@/types/shared';
+  import { NoteArtifact } from '@/types/UserArtifact';
   import {
     formatDateInstanceToDDMMMYYYY,
     formatDateInstanceToYYYYMMDD,
@@ -388,21 +411,19 @@
     mdiDeleteOutline,
     mdiNoteTextOutline,
     mdiPencilOutline,
-    mdiPlus,
   } from '@mdi/js';
   import { computed, inject, provide, ref, watch } from 'vue';
-  interface NoteItem {
-    id: string;
-    text: string;
-    author: string;
-    date: string;
-  }
 
   import { useRoute, useRouter } from 'vue-router';
   import CourtListSearch from './CourtListSearch.vue';
   import CourtListTable from './CourtListTable.vue';
   import CourtListTableSearch from './CourtListTableSearch.vue';
   import CourtLocationInfoDialog from './CourtLocationInfoDialog.vue';
+  import {
+    getAppearanceKey,
+    getNoteLabels,
+    useCourtListNotes,
+  } from './useCourtListNotes';
 
   const route = useRoute();
   const router = useRouter();
@@ -426,11 +447,28 @@
   const openPanels = ref<number[]>([]);
   const selectedNoteAppearance = ref<CourtListAppearance | null>(null);
   const newNote = ref('');
+  const newNoteTags = ref<string[]>([]);
+  const noteDrafts = ref<Record<string, { content: string; tags: string[] }>>(
+    {}
+  );
   const editingNoteId = ref<string | null>(null);
   const editingNoteText = ref('');
-  const notesByAppearanceId = ref<Record<string, NoteItem[]>>({});
-  const customChipsByAppearanceId = ref<Record<string, string[]>>({});
-  const newChipText = ref('');
+  const editingNoteTags = ref<string[]>([]);
+  const artifactService = inject<ArtifactService>('artifactService');
+  if (!artifactService) {
+    throw new Error('Artifact service is undefined.');
+  }
+  const {
+    notesByAppearanceId,
+    loading: notesLoading,
+    saving: notesSaving,
+    error: notesError,
+    loadError: notesLoadError,
+    load: loadArtifacts,
+    create: createArtifact,
+    update: updateArtifact,
+    remove: removeArtifact,
+  } = useCourtListNotes(artifactService);
   const cardTablePairings = ref<
     {
       card: CourtListCardInfo;
@@ -527,44 +565,53 @@
   });
 
   const currentNotes = computed(() => {
-    const appearanceId = selectedNoteAppearance.value?.appearanceId;
-    if (!appearanceId) {
-      return [] as NoteItem[];
+    const appearance = selectedNoteAppearance.value;
+    if (!appearance) {
+      return [];
     }
 
-    return notesByAppearanceId.value[appearanceId] ?? [];
+    return notesByAppearanceId.value[getAppearanceKey(appearance)] ?? [];
   });
 
-  const currentChips = computed(() => {
-    const appearanceId = selectedNoteAppearance.value?.appearanceId;
-    if (!appearanceId) return [];
-    return customChipsByAppearanceId.value[appearanceId] ?? [];
-  });
-
-  const addChip = () => {
-    const appearanceId = selectedNoteAppearance.value?.appearanceId;
-    const text = newChipText.value.trim();
-    if (!appearanceId || !text) return;
-    customChipsByAppearanceId.value[appearanceId] = [
-      ...(customChipsByAppearanceId.value[appearanceId] ?? []),
-      text,
-    ];
-    newChipText.value = '';
+  const notesBusy = computed(
+    () => notesLoading.value || notesSaving.value || !!notesLoadError.value
+  );
+  const canSaveNote = computed(
+    () =>
+      !notesBusy.value &&
+      !!selectedNoteAppearance.value &&
+      !!getNoteLabels(selectedNoteAppearance.value)
+  );
+  const formatNoteDate = (note: NoteArtifact) => {
+    const date = note.updatedDate || note.createdDate;
+    return date ? new Date(date).toLocaleString() : '';
   };
 
-  const removeChip = (index: number) => {
-    const appearanceId = selectedNoteAppearance.value?.appearanceId;
-    if (!appearanceId) return;
-    customChipsByAppearanceId.value[appearanceId] =
-      customChipsByAppearanceId.value[appearanceId].filter(
-        (_, i) => i !== index
-      );
+  const selectNoteAppearance = (appearance: CourtListAppearance | null) => {
+    const previous = selectedNoteAppearance.value;
+    if (previous) {
+      noteDrafts.value[getAppearanceKey(previous)] = {
+        content: newNote.value,
+        tags: [...newNoteTags.value],
+      };
+    }
+    selectedNoteAppearance.value = appearance;
+    const draft = appearance
+      ? noteDrafts.value[getAppearanceKey(appearance)]
+      : undefined;
+    newNote.value = draft?.content ?? '';
+    newNoteTags.value = draft ? [...draft.tags] : [];
+    editingNoteId.value = null;
+    editingNoteText.value = '';
+    editingNoteTags.value = [];
+    notesError.value = '';
   };
 
   const activeHighlightAppearanceId = computed(
     () =>
       hoveredAppearanceId.value ||
-      selectedNoteAppearance.value?.appearanceId ||
+      (selectedNoteAppearance.value &&
+        getAppearanceKey(selectedNoteAppearance.value)) ||
       null
   );
 
@@ -572,7 +619,7 @@
     const map: Record<string, CourtListAppearance> = {};
     for (const pairing of cardTablePairings.value) {
       for (const appearance of pairing.table) {
-        map[appearance.appearanceId] = appearance;
+        map[getAppearanceKey(appearance)] = appearance;
       }
     }
     return map;
@@ -586,7 +633,8 @@
           appearance?.accusedNm ||
           appearance?.styleOfCause ||
           appearance?.courtFileNumber ||
-          appearanceId;
+          appearance?.appearanceId ||
+          'Appearance';
 
         return notes.map((note) => ({
           ...note,
@@ -621,9 +669,6 @@
 
   const hasAnyNotes = computed(() => totalNotesCount.value > 0);
 
-  const createNoteId = () =>
-    `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
-
   watch(selectedDate, (newValue) => {
     if (!route.query.date) {
       return;
@@ -640,9 +685,7 @@
   watch(showNotesDrawer, (isOpen) => {
     if (!isOpen) {
       hoveredAppearanceId.value = null;
-      selectedNoteAppearance.value = null;
-      editingNoteId.value = null;
-      editingNoteText.value = '';
+      selectNoteAppearance(null);
       launcherHovered.value = false;
     }
   });
@@ -662,48 +705,18 @@
     return 'AM/PM';
   };
 
-  const buildDummyNotes = (
-    appearance: CourtListAppearance,
-    index: number
-  ): NoteItem[] => {
-    const notes: NoteItem[] = [];
-
-    if (appearance.scheduleNoteTxt) {
-      notes.push({
-        id: createNoteId(),
-        text: appearance.scheduleNoteTxt,
-        author: 'System',
-        date: 'Apr 10',
-      });
-    }
-
-    if (!appearance.scheduleNoteTxt && index % 3 === 0) {
-      notes.push({
-        id: createNoteId(),
-        text: 'Follow up with counsel before the appearance.',
-        author: 'Judge Traill',
-        date: 'Apr 09',
-      });
-    }
-
-    if (index % 5 === 0) {
-      notes.push({
-        id: createNoteId(),
-        text: 'Verify submitted documents are complete.',
-        author: 'Judge Traill',
-        date: 'Apr 08',
-      });
-    }
-
-    return notes;
-  };
+  const loadNotes = () =>
+    loadArtifacts(cardTablePairings.value.flatMap((pairing) => pairing.table));
 
   const populateCardTablePairings = (
     resp?: ApiResponse<CourtListSearchResult>
   ) => {
     searchResultMessage.value = '';
     cardTablePairings.value = [];
-    notesByAppearanceId.value = {};
+    showNotesDrawer.value = false;
+    selectNoteAppearance(null);
+    noteDrafts.value = {};
+    void loadArtifacts([]);
     if (!resp) {
       return;
     }
@@ -722,7 +735,6 @@
     }
 
     const data = resp.payload;
-    let appearanceIndex = 0;
     for (const courtList of data.items) {
       const courtRoomDetails = courtList.courtRoomDetails[0];
       if (!courtRoomDetails) {
@@ -738,14 +750,6 @@
       card.courtListLocation = courtList.locationNm;
       card.amPM = adjudicatorDetails?.amPm || determineAMPM(courtRoomDetails);
 
-      for (const appearance of courtList.appearances) {
-        notesByAppearanceId.value[appearance.appearanceId] = buildDummyNotes(
-          appearance,
-          appearanceIndex
-        );
-        appearanceIndex += 1;
-      }
-
       cardTablePairings.value.push({ card, table: courtList.appearances });
     }
 
@@ -753,6 +757,7 @@
     cardTablePairings.value.sort((a, b) =>
       a.card.amPM?.localeCompare(b.card.amPM)
     );
+    void loadNotes();
   };
 
   const addDay = (days: number) => {
@@ -769,49 +774,46 @@
   });
 
   const openNotesDrawer = (appearance: CourtListAppearance) => {
-    selectedNoteAppearance.value = appearance;
+    if (notesSaving.value) return;
+    selectNoteAppearance(appearance);
     showNotesDrawer.value = true;
-    hoveredAppearanceId.value = appearance.appearanceId;
-    editingNoteId.value = null;
-    editingNoteText.value = '';
-    newNote.value = '';
-
-    const appearanceId = appearance.appearanceId;
-    if (!(appearanceId in notesByAppearanceId.value)) {
-      notesByAppearanceId.value[appearanceId] = [];
-    }
+    hoveredAppearanceId.value = getAppearanceKey(appearance);
   };
 
   const focusNoteEntry = (appearanceId: string) => {
+    if (notesSaving.value) return;
     const appearance = appearancesById.value[appearanceId];
     if (!appearance) {
       return;
     }
 
-    selectedNoteAppearance.value = appearance;
+    selectNoteAppearance(appearance);
     hoveredAppearanceId.value = appearanceId;
-    editingNoteId.value = null;
-    editingNoteText.value = '';
     openPanels.value = [];
   };
 
-  const startEditNote = async (noteId: string) => {
+  const startEditNote = (noteId?: string) => {
     const note = currentNotes.value.find((n) => n.id === noteId);
     if (!note) {
       return;
     }
 
-    editingNoteId.value = noteId;
-    editingNoteText.value = note.text;
+    editingNoteId.value = note.id ?? null;
+    editingNoteText.value = note.content;
+    editingNoteTags.value = [...(note.tags ?? [])];
+    notesError.value = '';
   };
 
   const cancelEditNote = () => {
     editingNoteId.value = null;
     editingNoteText.value = '';
+    editingNoteTags.value = [];
   };
 
-  const saveEditedNote = () => {
-    const appearanceId = selectedNoteAppearance.value?.appearanceId;
+  const saveEditedNote = async () => {
+    const appearanceId =
+      selectedNoteAppearance.value &&
+      getAppearanceKey(selectedNoteAppearance.value);
     if (!appearanceId || !editingNoteId.value) {
       return;
     }
@@ -821,55 +823,51 @@
       return;
     }
 
-    notesByAppearanceId.value[appearanceId] = notesByAppearanceId.value[
-      appearanceId
-    ].map((note) =>
-      note.id === editingNoteId.value
-        ? {
-            ...note,
-            text: updatedText,
-            date: new Date().toLocaleString(),
-          }
-        : note
+    const note = currentNotes.value.find(
+      (item) => item.id === editingNoteId.value
     );
-
-    cancelEditNote();
+    if (!note) return;
+    const saved = await updateArtifact(appearanceId, {
+      ...note,
+      content: updatedText,
+      tags: editingNoteTags.value.map((tag) => tag.trim()).filter(Boolean),
+    });
+    if (saved && editingNoteId.value === note.id) cancelEditNote();
   };
 
-  const deleteNote = (noteId: string) => {
-    const appearanceId = selectedNoteAppearance.value?.appearanceId;
-    if (!appearanceId) {
+  const deleteNote = async (noteId?: string) => {
+    const appearanceId =
+      selectedNoteAppearance.value &&
+      getAppearanceKey(selectedNoteAppearance.value);
+    if (!appearanceId || !noteId) {
       return;
     }
 
-    notesByAppearanceId.value[appearanceId] = notesByAppearanceId.value[
-      appearanceId
-    ].filter((note) => note.id !== noteId);
-
-    if (editingNoteId.value === noteId) {
+    if (
+      (await removeArtifact(appearanceId, noteId)) &&
+      editingNoteId.value === noteId
+    ) {
       cancelEditNote();
     }
   };
 
-  const saveNote = () => {
-    const appearanceId = selectedNoteAppearance.value?.appearanceId;
+  const saveNote = async () => {
+    const appearance = selectedNoteAppearance.value;
     const noteText = newNote.value.trim();
 
-    if (!appearanceId || !noteText) {
+    if (!appearance || !noteText) {
       return;
     }
 
-    notesByAppearanceId.value[appearanceId] = [
-      {
-        id: createNoteId(),
-        text: noteText,
-        author: 'You',
-        date: new Date().toLocaleString(),
-      },
-      ...(notesByAppearanceId.value[appearanceId] ?? []),
-    ];
-
-    newNote.value = '';
+    const saved = await createArtifact(
+      appearance,
+      noteText,
+      newNoteTags.value.map((tag) => tag.trim()).filter(Boolean)
+    );
+    if (saved && selectedNoteAppearance.value === appearance) {
+      newNote.value = '';
+      newNoteTags.value = [];
+    }
   };
 
   const commonStore = useCommonStore();
@@ -1000,10 +998,6 @@
     margin: 0 12px 12px;
   }
 
-  .drawer-hero {
-    box-shadow: 0 10px 28px rgba(var(--v-theme-primary), 0.18);
-  }
-
   .context-card,
   .add-note-card,
   .note-card {
@@ -1051,21 +1045,5 @@
 
   .note-html {
     white-space: pre-wrap;
-  }
-
-  .chip-add-row {
-    align-items: center;
-  }
-
-  .chip-input {
-    width: 100px;
-    font-size: 0.75rem;
-  }
-
-  :deep(.chip-input .v-field__input) {
-    min-height: 0;
-    padding-top: 4px;
-    padding-bottom: 4px;
-    font-size: 0.75rem;
   }
 </style>

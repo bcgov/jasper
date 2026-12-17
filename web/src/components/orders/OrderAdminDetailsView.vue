@@ -1,6 +1,16 @@
 <template>
   <Banner title="Order Details" color="#183a4a" bg-color="#62d3a4" />
   <v-container v-if="canViewDetails && state">
+    <v-alert
+      v-if="state.status === 'deleted'"
+      type="warning"
+      title="Order deleted"
+      class="mb-4"
+    >
+      This order has been permanently deleted.
+      <a href="#" class="close-tab" @click.prevent="closeTab">Close tab</a>. If
+      this tab stays open, close it manually.
+    </v-alert>
     <p v-if="state.status === 'loading'" role="status">
       Loading order details.
     </p>
@@ -10,7 +20,11 @@
     <v-alert v-else-if="state.status === 'error'" type="error">
       Unable to retrieve order details.
     </v-alert>
-    <dl v-else class="order-details">
+    <dl
+      v-else
+      class="order-details"
+      :class="{ 'text-medium-emphasis': state.status === 'deleted' }"
+    >
       <div v-for="{ label, value } in fields" :key="label">
         <dt>{{ label }}</dt>
         <dd>{{ value ?? '' }}</dd>
@@ -27,39 +41,97 @@
         <v-btn
           v-if="refreshFailure"
           variant="text"
-          :disabled="reassigning"
+          :disabled="reassigning || deleting"
           @click="retryDetails"
         >
           Retry details
         </v-btn>
       </v-alert>
-      <div v-if="isEligible" class="mt-4">
-        <v-alert v-if="judgeListStatus === 'error'" type="error" class="mb-4">
+      <div v-if="reassignmentDetails" class="mt-4">
+        <v-alert
+          v-if="isEligible && judgeListStatus === 'error'"
+          type="error"
+          class="mb-4"
+        >
           Unable to load active judges.
           <v-btn variant="text" @click="loadJudges">Retry</v-btn>
         </v-alert>
-        <v-autocomplete
-          v-model="selectedJudgeId"
-          label="New assigned judge"
-          :items="targetJudges"
-          item-title="displayName"
-          item-value="judgeId"
-          :loading="judgeListStatus === 'loading'"
-          :disabled="
-            judgeListStatus !== 'loaded' || reassigning || refreshFailure
-          "
-          clearable
-        />
-        <v-btn
-          color="primary"
-          :loading="reassigning"
-          :disabled="!canSubmit"
-          @click="reassign"
-        >
-          Reassign
-        </v-btn>
+        <v-row align="start" dense>
+          <v-col cols="7" sm="6" md="4" lg="3">
+            <v-autocomplete
+              v-model="selectedJudgeId"
+              label="New assigned judge"
+              :items="targetJudges"
+              item-title="displayName"
+              item-value="judgeId"
+              :loading="judgeListStatus === 'loading'"
+              :error-messages="reassignmentError"
+              :disabled="
+                !isEligible ||
+                judgeListStatus !== 'loaded' ||
+                reassigning ||
+                deleting ||
+                refreshFailure
+              "
+              class="reassignment-select"
+              density="compact"
+              hide-details="auto"
+              clearable
+            />
+          </v-col>
+          <v-col cols="auto">
+            <v-btn
+              :color="canSubmit ? 'primary' : undefined"
+              :loading="reassigning"
+              :disabled="!canSubmit"
+              @click="reassign"
+            >
+              Reassign
+            </v-btn>
+          </v-col>
+        </v-row>
       </div>
     </template>
+
+    <v-alert v-if="deletionError" type="error" class="mt-4">
+      {{ deletionError }}
+    </v-alert>
+    <v-dialog
+      v-if="deletableOrder"
+      v-model="confirmingDeletion"
+      max-width="480"
+      aria-labelledby="delete-order-title"
+    >
+      <template #activator="{ props: activatorProps }">
+        <v-btn
+          v-bind="activatorProps"
+          color="error"
+          variant="outlined"
+          class="mt-4"
+          :loading="deleting"
+          :disabled="deleting || reassigning"
+        >
+          Delete Order
+        </v-btn>
+      </template>
+      <v-card>
+        <v-card-title id="delete-order-title">Delete order?</v-card-title>
+        <v-card-text>
+          Are you sure you want to permanently delete order
+          {{ deletableOrder.orderId }}? This action cannot be undone.
+        </v-card-text>
+        <v-card-actions>
+          <v-btn @click="confirmingDeletion = false">Cancel</v-btn>
+          <v-btn
+            color="error"
+            :disabled="deleting || reassigning"
+            @click="deleteOrder"
+          >
+            Delete Order
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
   </v-container>
 </template>
 
@@ -103,24 +175,63 @@
 
   type DetailsState =
     | { status: 'loading' | 'not-found' | 'error' }
-    | { status: 'loaded'; details: OrderAdminDetailsResponse };
+    | { status: 'loaded' | 'deleted'; details: OrderAdminDetailsResponse };
   const state = shallowRef<DetailsState | null>(null);
   const canReassign = computed(
     () =>
       canViewDetails.value &&
+      state.value?.status !== 'deleted' &&
+      state.value?.status !== 'not-found' &&
       commonStore.userInfo?.permissions?.includes(
         PERMISSIONS.REASSIGN_ORDERS
       ) === true
   );
-  const isEligible = computed(() => {
-    if (!canReassign.value || state.value?.status !== 'loaded') return false;
-    const { orderId, status, submitStatus } = state.value.details;
-    return (
-      orderId.toLowerCase() === props.orderId.toLowerCase() &&
-      (status === OrderReviewStatus.Pending || status === 1) &&
-      (submitStatus === 'Pending' || submitStatus === 0)
-    );
+  const canDelete = computed(
+    () =>
+      canViewDetails.value &&
+      commonStore.userInfo?.permissions?.includes(PERMISSIONS.DELETE_ORDERS) ===
+        true
+  );
+  const deletableOrder = computed(() => {
+    if (!canDelete.value || state.value?.status !== 'loaded') return null;
+    const { details } = state.value;
+    return details.orderId.toLowerCase() === props.orderId.toLowerCase()
+      ? details
+      : null;
   });
+  const confirmingDeletion = ref(false);
+  const deleting = ref(false);
+  const deletionError = ref<string | null>(null);
+  let deletionScope: AbortController | undefined;
+  const reassignmentDetails = computed(() => {
+    if (!canReassign.value || state.value?.status !== 'loaded') return null;
+    const { details } = state.value;
+    return details.orderId.toLowerCase() === props.orderId.toLowerCase()
+      ? details
+      : null;
+  });
+  const reassignmentBlockers = computed(() => {
+    if (!reassignmentDetails.value) return [];
+    const { status, submitStatus } = reassignmentDetails.value;
+    const reasons: string[] = [];
+    if (status !== OrderReviewStatus.Pending && status !== 1) {
+      reasons.push('Order status must be Pending.');
+    }
+    if (submitStatus !== 'Pending' && submitStatus !== 0) {
+      reasons.push('Submit status must be Pending.');
+    }
+    return reasons;
+  });
+  const isEligible = computed(
+    () =>
+      reassignmentDetails.value !== null &&
+      reassignmentBlockers.value.length === 0
+  );
+  const reassignmentError = computed(() =>
+    reassignmentBlockers.value.length
+      ? `Order cannot be reassigned. ${reassignmentBlockers.value.join(' ')}`
+      : ''
+  );
   const judges = shallowRef<OrderReassignmentJudge[]>([]);
   const judgeListStatus = ref<'idle' | 'loading' | 'loaded' | 'error'>('idle');
   const selectedJudgeId = ref<number | null>(null);
@@ -154,6 +265,8 @@
     () =>
       isEligible.value &&
       !reassigning.value &&
+      !deleting.value &&
+      !confirmingDeletion.value &&
       !refreshFailure.value &&
       judgeListStatus.value === 'loaded' &&
       targetJudges.value.some(
@@ -168,7 +281,8 @@
   });
 
   const fields = computed(() => {
-    if (state.value?.status !== 'loaded') return [];
+    if (state.value?.status !== 'loaded' && state.value?.status !== 'deleted')
+      return [];
     const order = state.value.details;
     const { types, priorities, statuses, submitStatuses } = lookups.value;
     const signed = order.signed == null ? null : order.signed ? 'Yes' : 'No';
@@ -254,6 +368,61 @@
     { immediate: true, flush: 'sync' }
   );
 
+  watch(
+    [() => props.orderId, canDelete],
+    ([, allowed], _, onCleanup) => {
+      confirmingDeletion.value = false;
+      deleting.value = false;
+      deletionError.value = null;
+      deletionScope = undefined;
+      if (!allowed) return;
+
+      const scope = new AbortController();
+      deletionScope = scope;
+      onCleanup(() => scope.abort());
+    },
+    { immediate: true, flush: 'sync' }
+  );
+
+  async function deleteOrder() {
+    const details = deletableOrder.value;
+    const signal = deletionScope?.signal;
+    if (
+      !confirmingDeletion.value ||
+      deleting.value ||
+      reassigning.value ||
+      !details ||
+      !signal ||
+      signal.aborted
+    )
+      return;
+
+    confirmingDeletion.value = false;
+    deleting.value = true;
+    deletionError.value = null;
+    try {
+      await orderService.deleteAdminOrder(props.orderId, signal);
+      if (!signal.aborted) state.value = { status: 'deleted', details };
+    } catch (error) {
+      if (signal.aborted) return;
+      const status = responseStatus(error);
+      if (status === 404) {
+        state.value = { status: 'not-found' };
+      } else {
+        deletionError.value =
+          status === 401 || status === 403
+            ? 'You are not authorized to delete this order.'
+            : 'Could not confirm deletion. Check the order before trying again.';
+      }
+    } finally {
+      if (!signal.aborted) deleting.value = false;
+    }
+  }
+
+  function closeTab() {
+    window.close();
+  }
+
   async function loadJudges() {
     const signal = reassignmentScope?.signal;
     if (
@@ -307,7 +476,14 @@
 
   async function retryDetails() {
     const signal = reassignmentScope?.signal;
-    if (reassigning.value || !refreshFailure.value || !signal || signal.aborted)
+    if (
+      reassigning.value ||
+      deleting.value ||
+      confirmingDeletion.value ||
+      !refreshFailure.value ||
+      !signal ||
+      signal.aborted
+    )
       return;
     reassigning.value = true;
     try {
@@ -396,6 +572,17 @@
 </script>
 
 <style scoped>
+  .reassignment-select.v-input--disabled.v-input--error
+    :deep(.v-input__details) {
+    opacity: 1;
+    color: rgb(var(--v-theme-error));
+  }
+
+  .close-tab {
+    color: inherit;
+    text-decoration: underline;
+  }
+
   .order-details > div {
     display: grid;
     grid-template-columns: min(45%, 12rem) minmax(0, 1fr);

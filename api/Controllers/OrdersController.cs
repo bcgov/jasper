@@ -1,4 +1,5 @@
-﻿using System.Globalization;
+﻿using System;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -6,6 +7,9 @@ using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using MongoDB.Driver;
 using Scv.Api.Infrastructure.Authorization;
 using Scv.Api.Infrastructure.Validation;
 using Scv.Api.Models;
@@ -173,6 +177,33 @@ public class OrdersController(
             _ => StatusCodes.Status400BadRequest
         };
         return StatusCode(status, new { error = result.Errors });
+    }
+
+    /// <summary>Permanently deletes a JASPER order.</summary>
+    [HttpDelete("admin/{id}")]
+    [Authorize(AuthenticationSchemes = "SiteMinder, OpenIdConnect", Policy = nameof(ProviderAuthorizationHandler))]
+    [RequiresPermission(permissions: Permission.DELETE_ORDERS)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status500InternalServerError)]
+    public async Task<IActionResult> DeleteAdminOrder([FromRoute, ObjectId] string id,
+        [FromServices] ILogger<OrdersController> logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _orderService.DeleteAdminOrderAsync(id, User.UserId(), cancellationToken)
+                ? NoContent()
+                : NotFound();
+        }
+        catch (Exception exception) when (exception is DbUpdateException or MongoException
+            or TimeoutException or InvalidOperationException)
+        {
+            logger.LogError(exception, "Unable to delete order {OrderId}.", id.SanitizeForLog());
+            return Problem(title: "Unable to delete the order.", statusCode: StatusCodes.Status500InternalServerError);
+        }
     }
 
     /// <summary>

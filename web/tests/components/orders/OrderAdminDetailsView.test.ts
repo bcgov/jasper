@@ -14,13 +14,17 @@ import { AxiosError, AxiosHeaders } from 'axios';
 import { createPinia } from 'pinia';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createVuetify } from 'vuetify';
-import { VAlert, VAutocomplete, VBtn, VContainer } from 'vuetify/components';
+import {
+  VAlert, VAutocomplete, VBtn, VCard, VCardActions, VCardText, VCardTitle,
+  VCol, VContainer, VDialog, VRow,
+} from 'vuetify/components';
 
 const orderId = '0123456789abcdef01234567';
 const nextId = '0123456789abcdef01234568';
 const getOrderAdminDetails = vi.fn<OrderService['getOrderAdminDetails']>();
 const getOrderReassignmentJudges = vi.fn<OrderService['getOrderReassignmentJudges']>();
 const reassignOrder = vi.fn<OrderService['reassignOrder']>();
+const deleteAdminOrder = vi.fn<OrderService['deleteAdminOrder']>();
 const details: OrderAdminDetailsResponse = {
   orderId,
   packageNumber: 123,
@@ -58,9 +62,14 @@ function mountDetails({
   const wrapper = mount(OrderAdminDetailsView, {
     props: { orderId },
     global: {
-      plugins: [pinia, createVuetify({ components: { VAlert, VAutocomplete, VBtn, VContainer } })],
+      plugins: [pinia, createVuetify({
+        components: {
+          VAlert, VAutocomplete, VBtn, VCard, VCardActions, VCardText, VCardTitle,
+          VCol, VContainer, VDialog, VRow,
+        },
+      })],
       provide: {
-        orderService: { getOrderAdminDetails, getOrderReassignmentJudges, reassignOrder },
+        orderService: { getOrderAdminDetails, getOrderReassignmentJudges, reassignOrder, deleteAdminOrder },
         lookupService: {
           getOrderTypes: lookup('PFM', 'Family Desk Order'),
           getOrderPriorities: lookup('CRTD', 'Court Directed'),
@@ -71,7 +80,19 @@ function mountDetails({
           getOrderSubmitStatuses: lookup('Pending', 'Pending'),
         },
       },
-      stubs: { Banner: true, VAutocomplete: true },
+      stubs: {
+        Banner: true,
+        VAutocomplete: true,
+        VDialog: {
+          props: ['modelValue'],
+          emits: ['update:modelValue'],
+          template: `
+            <div>
+              <slot name="activator" :props="{ onClick: () => $emit('update:modelValue', true) }" />
+              <div v-if="modelValue" role="dialog"><slot /></div>
+            </div>`,
+        },
+      },
     },
   });
   return { wrapper, store };
@@ -120,21 +141,26 @@ describe('administrative order reassignment', () => {
   });
 
   it.each([
-    ['Pending', 'Sending'],
-    ['Pending', 'Submitted'],
-    ['Pending', 'Error'],
-    ['Pending', null],
-    ['OrderMade', 'Pending'],
-    ['Approved', 'Pending'],
-    ['Unapproved', 'Pending'],
-  ])('keeps details visible and excludes reassignment for %s/%s', async (status, submitStatus) => {
+    ['Pending', 'Sending', ['Submit status must be Pending.']],
+    ['Pending', 'Submitted', ['Submit status must be Pending.']],
+    ['Pending', 'Error', ['Submit status must be Pending.']],
+    ['Pending', null, ['Submit status must be Pending.']],
+    ['OrderMade', 'Pending', ['Order status must be Pending.']],
+    ['Approved', 'Pending', ['Order status must be Pending.']],
+    ['Unapproved', 'Pending', ['Order status must be Pending.']],
+    ['Approved', 'Submitted', ['Order status must be Pending.', 'Submit status must be Pending.']],
+  ] satisfies [string, string | null, string[]][])('keeps reassignment visible but disabled for %s/%s', async (status, submitStatus, reasons) => {
     getOrderAdminDetails.mockResolvedValue({ ...pendingDetails, status, submitStatus });
     const { wrapper } = mountDetails({ permissions: reassignmentPermissions });
     await flushPromises();
 
     expect(displayedFields(wrapper)['Assigned To']).toBe('Assigned Judge');
-    expect(wrapper.findComponent(VAutocomplete).exists()).toBe(false);
+    const selector = wrapper.getComponent(VAutocomplete);
+    expect(selector.props('disabled')).toBe(true);
+    expect(selector.props('errorMessages')).toBe(`Order cannot be reassigned. ${reasons.join(' ')}`);
+    expect(reassignButton(wrapper).props('disabled')).toBe(true);
     expect(getOrderReassignmentJudges).not.toHaveBeenCalled();
+    expect(reassignOrder).not.toHaveBeenCalled();
   });
 
   it.each([550, 551])('uses eligible duplicate labels and submits judge ID %i', async (judgeId) => {
@@ -485,4 +511,248 @@ describe('OrderAdminDetailsView', () => {
     expect(signal?.aborted).toBe(true);
     expect(wrapper.find('dl').exists()).toBe(false);
   });
+});
+
+const deletionPermissions = [PERMISSIONS.VIEW_ORDER_ADMIN_DETAILS, PERMISSIONS.DELETE_ORDERS];
+const mutationPermissions = [...deletionPermissions, PERMISSIONS.REASSIGN_ORDERS];
+
+function deletionButtons(wrapper: ReturnType<typeof mountDetails>['wrapper']) {
+  return wrapper.findAllComponents(VBtn).filter((button) => button.text() === 'Delete Order');
+}
+
+async function openDeletionConfirmation(wrapper: ReturnType<typeof mountDetails>['wrapper']) {
+  await deletionButtons(wrapper)[0].trigger('click');
+  return deletionButtons(wrapper)[1];
+}
+
+describe('administrative order deletion', () => {
+  it.each([
+    [PERMISSIONS.VIEW_ORDER_ADMIN_DETAILS],
+    reassignmentPermissions,
+    [PERMISSIONS.DELETE_ORDERS, PERMISSIONS.REASSIGN_ORDERS],
+  ].map((permissions) => ({ permissions })))('does not offer deletion with $permissions', async ({ permissions }) => {
+    getOrderAdminDetails.mockResolvedValue(pendingDetails);
+    getOrderReassignmentJudges.mockResolvedValue(judgeOptions);
+    const { wrapper } = mountDetails({ permissions });
+    await flushPromises();
+
+    expect(deletionButtons(wrapper)).toHaveLength(0);
+    expect(deleteAdminOrder).not.toHaveBeenCalled();
+  });
+
+  it('offers deletion for a processed order but requires explicit confirmation', async () => {
+    getOrderAdminDetails.mockResolvedValue(details);
+    const { wrapper } = mountDetails({ permissions: mutationPermissions });
+    expect(deletionButtons(wrapper)).toHaveLength(0);
+    await flushPromises();
+    expect(reassignButton(wrapper).props('disabled')).toBe(true);
+
+    await openDeletionConfirmation(wrapper);
+    expect(wrapper.get('[role="dialog"]').text()).toContain(`permanently delete order ${orderId}`);
+    expect(wrapper.get('[role="dialog"]').text()).toContain('cannot be undone');
+    expect(deleteAdminOrder).not.toHaveBeenCalled();
+    const cancel = wrapper.findAllComponents(VBtn).find((button) => button.text() === 'Cancel')!;
+    await cancel.trigger('click');
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+
+    await openDeletionConfirmation(wrapper);
+    wrapper.getComponent(VDialog).vm.$emit('update:modelValue', false);
+    await flushPromises();
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    expect(deleteAdminOrder).not.toHaveBeenCalled();
+  });
+
+  it('makes one request, blocks reassignment, and retains subdued details even if closing is blocked', async () => {
+    const deletion = Promise.withResolvers<void>();
+    deleteAdminOrder.mockReturnValueOnce(deletion.promise);
+    getOrderAdminDetails.mockResolvedValue(pendingDetails);
+    getOrderReassignmentJudges.mockResolvedValue(judgeOptions);
+    const { wrapper, store } = mountDetails({ permissions: mutationPermissions });
+    await flushPromises();
+    wrapper.getComponent(VAutocomplete).vm.$emit('update:modelValue', 550);
+    await flushPromises();
+    const reassign = reassignButton(wrapper);
+
+    const confirm = await openDeletionConfirmation(wrapper);
+    confirm.vm.$emit('click');
+    confirm.vm.$emit('click');
+    reassign.vm.$emit('click');
+    await flushPromises();
+    expect(deleteAdminOrder).toHaveBeenCalledExactlyOnceWith(orderId, expect.any(AbortSignal));
+    expect(reassignOrder).not.toHaveBeenCalled();
+    expect(reassign.props('disabled')).toBe(true);
+    expect(deletionButtons(wrapper)[0].props('loading')).toBe(true);
+    expect(displayedFields(wrapper).ID).toBe(orderId);
+    expect(wrapper.text()).not.toContain('Order deleted');
+
+    const close = vi.spyOn(window, 'close').mockImplementation(() => {});
+    try {
+      deletion.resolve();
+      await flushPromises();
+      expect(close).not.toHaveBeenCalled();
+      expect(wrapper.text()).toContain('Order deleted');
+      expect(displayedFields(wrapper).ID).toBe(orderId);
+      expect(wrapper.get('dl').classes()).toContain('text-medium-emphasis');
+      expect(deletionButtons(wrapper)).toHaveLength(0);
+      expect(wrapper.findComponent(VAutocomplete).exists()).toBe(false);
+      expect(getOrderAdminDetails).toHaveBeenCalledOnce();
+
+      expect(wrapper.get('a').text()).toBe('Close tab');
+      await wrapper.get('a').trigger('click');
+      expect(close).toHaveBeenCalledOnce();
+      expect(wrapper.text()).toContain('If this tab stays open, close it manually.');
+      expect(wrapper.text()).toContain('Order deleted');
+      expect(deleteAdminOrder).toHaveBeenCalledOnce();
+
+      store.userInfo!.permissions = [PERMISSIONS.DELETE_ORDERS];
+      await flushPromises();
+      expect(wrapper.find('dl').exists()).toBe(false);
+      expect(wrapper.text()).not.toContain('Order deleted');
+    } finally {
+      close.mockRestore();
+    }
+  });
+
+  it('does not let a late judge listing restore controls after deletion and resets when viewing another order', async () => {
+    const judges = Promise.withResolvers<OrderReassignmentJudge[]>();
+    deleteAdminOrder.mockResolvedValueOnce();
+    getOrderAdminDetails.mockResolvedValueOnce(pendingDetails).mockResolvedValueOnce({ ...details, orderId: nextId });
+    getOrderReassignmentJudges.mockReturnValueOnce(judges.promise);
+    const { wrapper } = mountDetails({ permissions: mutationPermissions });
+    await flushPromises();
+    const judgeSignal = getOrderReassignmentJudges.mock.calls[0][0];
+    await (await openDeletionConfirmation(wrapper)).trigger('click');
+    await flushPromises();
+    expect(judgeSignal?.aborted).toBe(true);
+    judges.resolve(judgeOptions);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Order deleted');
+    expect(wrapper.findComponent(VAutocomplete).exists()).toBe(false);
+    expect(getOrderAdminDetails).toHaveBeenCalledOnce();
+
+    await wrapper.setProps({ orderId: nextId });
+    await flushPromises();
+    expect(displayedFields(wrapper).ID).toBe(nextId);
+    expect(wrapper.text()).not.toContain('Order deleted');
+    expect(deletionButtons(wrapper)).toHaveLength(1);
+  });
+
+  it('offers deletion when the active judge listing fails', async () => {
+    getOrderAdminDetails.mockResolvedValue(pendingDetails);
+    getOrderReassignmentJudges.mockRejectedValueOnce(new Error('Listing unavailable'));
+    const { wrapper } = mountDetails({ permissions: mutationPermissions });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Unable to load active judges.');
+    expect(deletionButtons(wrapper)[0].props('disabled')).toBe(false);
+  });
+
+  it('blocks deletion through a reassignment and its details refresh', async () => {
+    const assignment = Promise.withResolvers<OrderReassignmentResponse>();
+    const refresh = Promise.withResolvers<OrderAdminDetailsResponse>();
+    reassignOrder.mockReturnValueOnce(assignment.promise);
+    getOrderAdminDetails.mockResolvedValueOnce(pendingDetails).mockReturnValueOnce(refresh.promise);
+    getOrderReassignmentJudges.mockResolvedValue(judgeOptions);
+    const { wrapper } = mountDetails({ permissions: mutationPermissions });
+    await flushPromises();
+    wrapper.getComponent(VAutocomplete).vm.$emit('update:modelValue', 550);
+    await flushPromises();
+    await reassignButton(wrapper).trigger('click');
+
+    const action = deletionButtons(wrapper)[0];
+    expect(action.props('disabled')).toBe(true);
+    await action.trigger('click');
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    assignment.resolve(savedAssignment);
+    await flushPromises();
+    expect(action.props('disabled')).toBe(true);
+
+    refresh.resolve({ ...pendingDetails, ...savedAssignment });
+    await flushPromises();
+    expect(action.props('disabled')).toBe(false);
+    expect(deleteAdminOrder).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [undefined, 'Could not confirm deletion. Check the order before trying again.'],
+    [500, 'Could not confirm deletion. Check the order before trying again.'],
+    [401, 'You are not authorized to delete this order.'],
+    [403, 'You are not authorized to delete this order.'],
+    [404, 'Order not found.'],
+  ])('handles deletion failure %s without claiming success', async (status, message) => {
+    const error = new AxiosError('Deletion failed', undefined, undefined, undefined,
+      status === undefined ? undefined : {
+        status, statusText: '', headers: {}, config: { headers: new AxiosHeaders() }, data: null,
+      }
+    );
+    deleteAdminOrder.mockRejectedValueOnce(new CustomAPIError(error.message, error));
+    getOrderAdminDetails.mockResolvedValue(details);
+    const { wrapper } = mountDetails({ permissions: deletionPermissions });
+    await flushPromises();
+
+    await (await openDeletionConfirmation(wrapper)).trigger('click');
+    await flushPromises();
+
+    expect(wrapper.text()).toContain(message);
+    expect(wrapper.text()).not.toContain('Order deleted');
+    expect(deleteAdminOrder).toHaveBeenCalledOnce();
+    if (status === 404) {
+      expect(wrapper.find('dl').exists()).toBe(false);
+      expect(deletionButtons(wrapper)).toHaveLength(0);
+    } else {
+      expect(displayedFields(wrapper).ID).toBe(orderId);
+      expect(wrapper.get('dl').classes()).not.toContain('text-medium-emphasis');
+      expect(deletionButtons(wrapper)[0].props('disabled')).toBe(false);
+    }
+  });
+
+  it.each(['route', 'permission'])('clears an open confirmation on a %s change', async (change) => {
+    getOrderAdminDetails.mockResolvedValueOnce(details).mockResolvedValueOnce({ ...details, orderId: nextId });
+    const { wrapper, store } = mountDetails({ permissions: deletionPermissions });
+    await flushPromises();
+    const staleConfirm = await openDeletionConfirmation(wrapper);
+
+    if (change === 'route') {
+      await wrapper.setProps({ orderId: nextId });
+    } else {
+      store.userInfo!.permissions = [PERMISSIONS.VIEW_ORDER_ADMIN_DETAILS];
+    }
+    await flushPromises();
+    staleConfirm.vm.$emit('click');
+
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    expect(deleteAdminOrder).not.toHaveBeenCalled();
+  });
+
+  it.each(['route', 'delete permission', 'details permission', 'unmount'])(
+    'aborts deletion and ignores a late success after a %s change', async (change) => {
+      const deletion = Promise.withResolvers<void>();
+      deleteAdminOrder.mockReturnValueOnce(deletion.promise);
+      getOrderAdminDetails.mockResolvedValueOnce(details).mockResolvedValueOnce({ ...details, orderId: nextId });
+      const { wrapper, store } = mountDetails({ permissions: deletionPermissions });
+      await flushPromises();
+      await (await openDeletionConfirmation(wrapper)).trigger('click');
+      const signal = deleteAdminOrder.mock.calls[0][1];
+
+      if (change === 'route') {
+        await wrapper.setProps({ orderId: nextId });
+      } else if (change === 'delete permission') {
+        store.userInfo!.permissions = [PERMISSIONS.VIEW_ORDER_ADMIN_DETAILS];
+      } else if (change === 'details permission') {
+        store.userInfo!.permissions = [PERMISSIONS.DELETE_ORDERS];
+      } else {
+        wrapper.unmount();
+      }
+      deletion.resolve();
+      await flushPromises();
+
+      expect(signal?.aborted).toBe(true);
+      expect(getOrderAdminDetails).toHaveBeenCalledTimes(change === 'route' ? 2 : 1);
+      if (change !== 'unmount') expect(wrapper.text()).not.toContain('Order deleted');
+      if (change === 'route') expect(displayedFields(wrapper).ID).toBe(nextId);
+      if (change === 'delete permission') expect(displayedFields(wrapper).ID).toBe(orderId);
+      if (change === 'details permission') expect(wrapper.find('dl').exists()).toBe(false);
+    }
+  );
 });

@@ -74,6 +74,15 @@ export class OrderService extends ServiceBase {
     );
   }
 
+  async deleteAdminOrder(orderId: string, signal?: AbortSignal): Promise<void> {
+    await this.httpService.delete<void>(
+      `${this.baseUrl}/admin/${encodeURIComponent(orderId)}`,
+      {},
+      'json',
+      { signal, suppressErrorNotification: true }
+    );
+  }
+
   searchOrders(
     criteria: OrderSearchCriteria,
     options: OrderSearchPageOptions,

@@ -574,6 +574,88 @@ public sealed class OrdersSearchEndpointTests
         Assert.Equal(status, response.Status);
     }
 
+    [Theory]
+    [InlineData(null, 401)]
+    [InlineData(CsoPolicies.AuthenticationScheme, 401, Permission.DELETE_ORDERS)]
+    [InlineData(SiteMinderAuthenticationHandler.SiteMinder, 403, Permission.VIEW_ORDER_ADMIN_DETAILS)]
+    [InlineData(OpenIdConnectDefaults.AuthenticationScheme, 403, Permission.REASSIGN_ORDERS)]
+    [InlineData(OpenIdConnectDefaults.AuthenticationScheme, 403)]
+    public async Task AdministrativeDeletionRequiresProviderAuthenticationAndDeletePermission(
+        string? scheme, int expectedStatus, params string[] permissions)
+    {
+        await using var api = new OrdersEndpoint();
+        var principal = scheme is null ? null : User(scheme, permissions);
+
+        var response = await api.GetAsync(AdminDetailsPath + OrderId, principal, method: HttpMethods.Delete);
+
+        Assert.Equal(expectedStatus, response.Status);
+        api.Legacy.VerifyNoOtherCalls();
+        api.Repository.VerifyNoOtherCalls();
+        api.Judges.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(SiteMinderAuthenticationHandler.SiteMinder)]
+    [InlineData(OpenIdConnectDefaults.AuthenticationScheme)]
+    public async Task AdministrativeDeletionUsesTheAuthenticatedJasperIdAndOnlyTheRouteOrderId(string scheme)
+    {
+        const string administratorId = "abcdef0123456789abcdef02";
+        const string body = """{"id":"other-order","administratorUserId":"client","judgeId":987}""";
+        await using var api = new OrdersEndpoint();
+        using var cancellation = new CancellationTokenSource();
+        var user = User(scheme, Permission.DELETE_ORDERS);
+        var identity = Assert.IsType<ClaimsIdentity>(user.Identity);
+        identity.RemoveClaim(identity.FindFirst(CustomClaimTypes.JudgeId)!);
+        identity.AddClaim(new Claim(CustomClaimTypes.UserId, administratorId));
+        identity.AddClaim(new Claim(ClaimTypes.NameIdentifier, "identity-provider-subject"));
+        api.Users.Setup(service => service.GetByIdWithPermissionsAsync(administratorId))
+            .ReturnsAsync(new UserDto { IsActive = true, Permissions = [Permission.DELETE_ORDERS] });
+        api.Legacy.Setup(service => service.DeleteAdminOrderAsync(OrderId, administratorId, cancellation.Token))
+            .ReturnsAsync(true);
+
+        var response = await api.GetAsync(AdminDetailsPath + OrderId, user, "?judgeId=987&administratorUserId=client",
+            cancellation.Token, HttpMethods.Delete, body);
+
+        Assert.Equal(204, response.Status);
+        Assert.Empty(response.Body);
+        api.Legacy.Verify(service => service.DeleteAdminOrderAsync(OrderId, administratorId, cancellation.Token), Times.Once);
+        api.Legacy.VerifyNoOtherCalls();
+        api.Repository.VerifyNoOtherCalls();
+        api.Judges.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData("invalid", 400, false)]
+    [InlineData(OrderId, 404, false)]
+    [InlineData(OrderId, 500, false)]
+    [InlineData(OrderId, 500, true)]
+    public async Task AdministrativeDeletionDistinguishesInvalidMissingAndFailedOrders(
+        string id, int expectedStatus, bool readFailure)
+    {
+        const string databaseError = "Internal database details";
+        await using var api = new OrdersEndpoint();
+        var user = User(SiteMinderAuthenticationHandler.SiteMinder, Permission.DELETE_ORDERS);
+        if (expectedStatus == 404)
+        {
+            api.Legacy.Setup(service => service.DeleteAdminOrderAsync(id, null, default)).ReturnsAsync(false);
+        }
+        else if (expectedStatus == 500)
+        {
+            api.Legacy.Setup(service => service.DeleteAdminOrderAsync(id, null, default))
+                .ThrowsAsync(readFailure
+                    ? new InvalidOperationException(databaseError)
+                    : new DbUpdateException(databaseError));
+        }
+
+        var response = await api.GetAsync(AdminDetailsPath + id, user, method: HttpMethods.Delete);
+
+        Assert.Equal(expectedStatus, response.Status);
+        Assert.DoesNotContain(databaseError, response.Body);
+        api.Legacy.Verify(service => service.DeleteAdminOrderAsync(id, null, default),
+            expectedStatus == 400 ? Times.Never() : Times.Once());
+        api.Legacy.VerifyNoOtherCalls();
+    }
+
     private static ClaimsPrincipal User(string scheme, params string[] permissions)
     {
         var claims = new List<Claim>

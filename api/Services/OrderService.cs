@@ -64,6 +64,7 @@ public interface IOrderService : ICrudService<OrderDto>
     Task<OperationResult<OrderReassignmentJudge[]>> GetReassignmentJudgesAsync(CancellationToken cancellationToken);
     Task<OperationResult<OrderReassignmentResponse>> ReassignOrderAsync(string id, OrderReassignmentRequest request,
         string administratorUserId, CancellationToken cancellationToken);
+    Task<bool> DeleteAdminOrderAsync(string id, string administratorUserId, CancellationToken cancellationToken);
     Task<IEnumerable<OrderViewDto>> GetJudgeOrdersAsync(int judgeId);
     Task<OperationResult> SubmitOrder(string id);
     Task<OperationResult> RetrySubmitOrderAsync(int packageId, int judgeId);
@@ -336,6 +337,23 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
         // Persistence is complete even if the request disconnects or notification fails.
         await NotifyReassignedJudgeAsync(order, judge, administratorUserId);
         return OperationResult<OrderReassignmentResponse>.Success(new(judge.PersonId, judge.Name));
+    }
+
+    public async Task<bool> DeleteAdminOrderAsync(string id, string administratorUserId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var order = await Repo.GetByIdAsync(ObjectId.Parse(id).ToString());
+        if (order is null)
+        {
+            return false;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        await Repo.DeleteAsync(order);
+        InvalidateCache(CacheName);
+        Logger.LogInformation("Order {OrderId} deleted by administrator {AdministratorId}.",
+            order.Id.SanitizeForLog(), administratorUserId.SanitizeForLog());
+        return true;
     }
 
     private sealed record ReassignmentJudge(int PersonId, double ParticipantId, string Name);

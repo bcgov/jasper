@@ -18,6 +18,7 @@ using LazyCache.Providers;
 using Mapster;
 using MapsterMapper;
 using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -1484,6 +1485,84 @@ public class OrderServiceTests : ServiceTestBase
             new PersonSearchItem { PersonId = 32102, ParticipantId = 482, FirstName = "Final", LastName = "Judge" }
         ]);
     }
+
+    [Theory]
+    [InlineData(OrderStatus.Pending, SubmitStatus.Pending, false, false)]
+    [InlineData(OrderStatus.Approved, SubmitStatus.Submitted, true, true)]
+    [InlineData(OrderStatus.Unapproved, SubmitStatus.Error, false, false)]
+    [InlineData(OrderStatus.OrderMade, null, true, false)]
+    public async Task AdministrativeDeletionDeletesOnlyTheRequestedOrderRegardlessOfState(
+        OrderStatus status, SubmitStatus? submitStatus, bool signed, bool previouslyReassigned)
+    {
+        const string administratorId = "abcdef0123456789abcdef02";
+        var order = new Order
+        {
+            Status = status,
+            SubmitStatus = submitStatus,
+            Signed = signed,
+            ProcessedDate = signed ? DateTime.UtcNow : null,
+            OriginalSentToPartId = previouslyReassigned ? 12 : null,
+            ReassignmentNotificationsSent = previouslyReassigned ? 1 : 0,
+            OrderRequest = previouslyReassigned ? new OrderRequest { Referral = new Referral() } : null,
+            SupportingDocumentData = [1, 2, 3]
+        };
+        var save = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _mockOrderRepo.Setup(repo => repo.GetByIdAsync(order.Id)).ReturnsAsync(order);
+        _mockOrderRepo.Setup(repo => repo.DeleteAsync(order)).Returns(save.Task);
+        _cache.Add(_orderService.CacheName, "cached");
+
+        var deletion = _orderService.DeleteAdminOrderAsync(order.Id.ToUpperInvariant(), administratorId, CancellationToken.None);
+
+        Assert.False(deletion.IsCompleted);
+        Assert.Equal("cached", _cache.Get<string>(_orderService.CacheName));
+        _mockLogger.VerifyNoOtherCalls();
+        save.SetResult();
+
+        Assert.True(await deletion);
+        Assert.Null(_cache.Get<string>(_orderService.CacheName));
+        _mockOrderRepo.Verify(repo => repo.GetByIdAsync(order.Id), Times.Once);
+        _mockOrderRepo.Verify(repo => repo.DeleteAsync(order), Times.Once);
+        _mockOrderRepo.VerifyNoOtherCalls();
+        _mockLogger.Verify(logger => logger.Log(LogLevel.Information, It.IsAny<EventId>(),
+            It.Is<It.IsAnyType>((state, _) => HasDeletionLogProperties(state, order.Id, administratorId)),
+            null, It.IsAny<Func<It.IsAnyType, Exception, string>>()), Times.Once);
+        _mockJudgeService.VerifyNoOtherCalls();
+        _reassignmentUsers.VerifyNoOtherCalls();
+        _reassignmentEmails.VerifyNoOtherCalls();
+        _mockJudicialClient.VerifyNoOtherCalls();
+        _mockBackgroundJobClient.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AdministrativeDeletionDoesNotLogSuccessOrInvalidateCacheWhenMissingOrFailed(bool exists)
+    {
+        var order = new Order();
+        _cache.Add(_orderService.CacheName, "cached");
+        _mockOrderRepo.Setup(repo => repo.GetByIdAsync(order.Id)).ReturnsAsync(exists ? order : null);
+        if (exists)
+        {
+            _mockOrderRepo.Setup(repo => repo.DeleteAsync(order)).ThrowsAsync(new DbUpdateException());
+            await Assert.ThrowsAsync<DbUpdateException>(() =>
+                _orderService.DeleteAdminOrderAsync(order.Id, "administrator", CancellationToken.None));
+        }
+        else
+        {
+            Assert.False(await _orderService.DeleteAdminOrderAsync(order.Id, "administrator", CancellationToken.None));
+        }
+
+        _mockOrderRepo.Verify(repo => repo.GetByIdAsync(order.Id), Times.Once);
+        _mockOrderRepo.Verify(repo => repo.DeleteAsync(order), exists ? Times.Once() : Times.Never());
+        _mockOrderRepo.VerifyNoOtherCalls();
+        _mockLogger.VerifyNoOtherCalls();
+        Assert.Equal("cached", _cache.Get<string>(_orderService.CacheName));
+    }
+
+    private static bool HasDeletionLogProperties(object state, string orderId, string administratorId) =>
+        state is IEnumerable<KeyValuePair<string, object>> properties
+        && properties.Contains(new("OrderId", orderId))
+        && properties.Contains(new("AdministratorId", administratorId));
 
     #region SubmitOrder Tests
 

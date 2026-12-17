@@ -1320,12 +1320,17 @@ public class OrderServiceTests : ServiceTestBase
         var result = await assignment;
 
         Assert.True(result.Succeeded);
+        Assert.Equal(32101, result.Payload.JudgeId);
+        Assert.Equal("New Judge", result.Payload.JudgeName);
+        Assert.Equal(481d, order.OrderRequest.Referral.SentToPartId);
+        Assert.Equal("New Judge", order.OrderRequest.Referral.SentToName);
         _reassignmentUsers.Verify(service => service.GetByIdAsync(administratorId), Times.Once);
         _reassignmentUsers.Verify(service => service.GetByJudgeIdAsync(32101), Times.Once);
         _reassignmentUsers.VerifyNoOtherCalls();
         _reassignmentEmails.Verify(service => service.SendEmailTemplateAsync(
             EmailTemplate.ORDER_MANUAL_REASSIGNMENT, "judge@example.com",
-            It.Is<object>(data => JObject.FromObject(data).Value<string>("AdministratorName") == expectedName)), Times.Once);
+            It.Is<object>(data => JObject.FromObject(data).Value<string>("AdministratorName") == expectedName
+                && JObject.FromObject(data).Value<string>("JudgeName") == "New Judge")), Times.Once);
     }
 
     [Theory]
@@ -1390,7 +1395,6 @@ public class OrderServiceTests : ServiceTestBase
     [InlineData(OrderStatus.Pending, SubmitStatus.Error, 32101)]
     [InlineData(OrderStatus.Pending, null, 32101)]
     [InlineData(OrderStatus.Pending, SubmitStatus.Pending, 99)]
-    [InlineData(OrderStatus.Pending, SubmitStatus.Pending, 32103)]
     [InlineData(OrderStatus.Pending, SubmitStatus.Pending, 0)]
     public async Task ReassignOrder_RejectsIneligibleOrdersAndInvalidTargets(
         OrderStatus status, SubmitStatus? submitStatus, int target)
@@ -1411,16 +1415,38 @@ public class OrderServiceTests : ServiceTestBase
     }
 
     [Fact]
+    public async Task ReassignOrder_RejectsTargetAbsentFromRestrictedJudgeListing()
+    {
+        var order = CreateOrder();
+        order.JudgeId = 99;
+        order.SubmitStatus = SubmitStatus.Pending;
+        SetReassignmentJudges(order);
+
+        var result = await _orderService.ReassignOrderAsync(order.Id, new(32103), null, CancellationToken.None);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal("Select a valid active judge.", Assert.Single(result.Errors));
+        _mockJudgeService.Verify(service => service.GetJudges(
+            It.Is<List<string>>(codes => MatchesReassignmentPositionCodes(codes)), null), Times.Once);
+        _mockOrderRepo.Verify(repo => repo.UpdateAsync(It.IsAny<Order>()), Times.Never);
+        _reassignmentEmails.VerifyNoOtherCalls();
+    }
+
+    [Fact]
     public async Task ReassignOrder_ReportsAnUnavailableListingWithoutSaving()
     {
         var order = CreateOrder();
         order.SubmitStatus = SubmitStatus.Pending;
         _mockOrderRepo.Setup(repo => repo.GetByIdAsync(order.Id)).ReturnsAsync(order);
-        _mockJudgeService.Setup(service => service.GetJudges(null, null)).ThrowsAsync(new InvalidOperationException());
+        _mockJudgeService.Setup(service => service.GetJudges(
+            It.Is<List<string>>(codes => MatchesReassignmentPositionCodes(codes)), null))
+            .ThrowsAsync(new InvalidOperationException());
 
         var unavailable = await _orderService.ReassignOrderAsync(order.Id, new(32101), null, CancellationToken.None);
 
         Assert.Equal("The active judge listing is unavailable.", Assert.Single(unavailable.Errors));
+        _mockJudgeService.Verify(service => service.GetJudges(
+            It.Is<List<string>>(codes => MatchesReassignmentPositionCodes(codes)), null), Times.Once);
         _mockOrderRepo.Verify(repo => repo.UpdateAsync(It.IsAny<Order>()), Times.Never);
         _reassignmentEmails.VerifyNoOtherCalls();
     }
@@ -1443,14 +1469,15 @@ public class OrderServiceTests : ServiceTestBase
     [Fact]
     public async Task ReassignmentJudgeOptions_OnlyFetchEmailsForEligibleJudgesWithDuplicateNames()
     {
-        _mockJudgeService.Setup(service => service.GetJudges(null, null)).ReturnsAsync(
+        _mockJudgeService.Setup(service => service.GetJudges(
+            It.Is<List<string>>(codes => MatchesReassignmentPositionCodes(codes)), null)).ReturnsAsync(
         [
-            new PersonSearchItem { PersonId = 32101, ParticipantId = 481, FirstName = "New", LastName = "Judge" },
-            new PersonSearchItem { PersonId = 32102, ParticipantId = 482, FirstName = "New", LastName = "Judge" },
-            new PersonSearchItem { PersonId = 32103, ParticipantId = null, FirstName = "New", LastName = "Judge" },
-            new PersonSearchItem { PersonId = 32104, ParticipantId = 483, FirstName = " " },
-            new PersonSearchItem { PersonId = 32105, ParticipantId = 484, FirstName = "Unique", LastName = "Judge" },
-            new PersonSearchItem { PersonId = 32106, ParticipantId = 485, FirstName = "New", LastName = "Judge" }
+            new PersonSearchItem { PersonId = 32101, ParticipantId = 481, FirstName = "Alexander", LastName = "Smith", FullName = "Alex Smith" },
+            new PersonSearchItem { PersonId = 32102, ParticipantId = 482, FirstName = "Alexandra", LastName = "Smith", FullName = "Alex Smith" },
+            new PersonSearchItem { PersonId = 32103, ParticipantId = null, FirstName = "Alex", LastName = "Smith", FullName = "Alex Smith" },
+            new PersonSearchItem { PersonId = 32104, ParticipantId = 483, FirstName = " ", FullName = "Alex Smith" },
+            new PersonSearchItem { PersonId = 32105, ParticipantId = 484, FirstName = "Jane", LastName = "Adams", FullName = "Adams, Jane" },
+            new PersonSearchItem { PersonId = 32106, ParticipantId = 485, FirstName = "Alex", LastName = "Smith" }
         ]);
         _reassignmentUsers.Setup(service => service.GetJudgeEmailsAsync(
                 It.Is<int[]>(ids => ids.SequenceEqual(new[] { 32101, 32102, 32106 }))))
@@ -1460,34 +1487,81 @@ public class OrderServiceTests : ServiceTestBase
 
         Assert.True(result.Succeeded);
         Assert.Equal(new[] { 32101, 32102, 32105, 32106 }, result.Payload.Select(judge => judge.JudgeId));
+        Assert.Equal(new[] { "Alex Smith", "Alex Smith", "Adams, Jane", "Alex Smith" },
+            result.Payload.Select(judge => judge.DisplayName));
         Assert.Equal(new[] { "one@example.com", "two@example.com", null, null }, result.Payload.Select(judge => judge.Email));
+        _mockJudgeService.Verify(service => service.GetJudges(
+            It.Is<List<string>>(codes => MatchesReassignmentPositionCodes(codes)), null), Times.Once);
         _reassignmentUsers.Verify(service => service.GetJudgeEmailsAsync(It.IsAny<int[]>()), Times.Once);
         _reassignmentUsers.VerifyNoOtherCalls();
         _mockOrderRepo.VerifyNoOtherCalls();
     }
 
     [Fact]
-    public async Task ReassignmentJudgeOptions_SkipTheEmailQueryWhenNamesAreUnique()
+    public async Task ReassignmentJudgeOptions_PreservesListingOrderAndSkipsEmailsForUniqueDisplayNames()
     {
-        SetReassignmentJudges(CreateOrder());
+        _mockJudgeService.Setup(service => service.GetJudges(
+            It.Is<List<string>>(codes => MatchesReassignmentPositionCodes(codes)), null)).ReturnsAsync(
+        [
+            new PersonSearchItem { PersonId = 32101, ParticipantId = 481, FirstName = " Zoe", LastName = "Young " },
+            new PersonSearchItem { PersonId = 32102, ParticipantId = 482, FirstName = "Alice", LastName = "West", FullName = "" },
+            new PersonSearchItem { PersonId = 32103, ParticipantId = 483, FirstName = "Mika", LastName = "Green", FullName = "   " },
+            new PersonSearchItem { PersonId = 32104, ParticipantId = 484, FirstName = "John", LastName = "Smith", FullName = " Smith, JA " },
+            new PersonSearchItem { PersonId = 32105, ParticipantId = 485, FirstName = "John", LastName = "Smith", FullName = "Smith, John" }
+        ]);
 
         var result = await _orderService.GetReassignmentJudgesAsync(CancellationToken.None);
 
         Assert.True(result.Succeeded);
+        Assert.Equal(new[] { 32101, 32102, 32103, 32104, 32105 }, result.Payload.Select(judge => judge.JudgeId));
+        Assert.Equal(new[] { "Zoe Young", "Alice West", "Mika Green", "Smith, JA", "Smith, John" },
+            result.Payload.Select(judge => judge.DisplayName));
         Assert.All(result.Payload, judge => Assert.Null(judge.Email));
+        _reassignmentUsers.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ReassignmentJudgeOptions_CollapsesDisplayNameVariantsButExcludesAmbiguousParticipants()
+    {
+        _mockJudgeService.Setup(service => service.GetJudges(
+            It.Is<List<string>>(codes => MatchesReassignmentPositionCodes(codes)), null)).ReturnsAsync(
+        [
+            new PersonSearchItem { PersonId = 32101, ParticipantId = 481, FirstName = "John", LastName = "Smith", FullName = "Smith, JA" },
+            new PersonSearchItem { PersonId = 32101, ParticipantId = 481, FirstName = "John", LastName = "Smith", FullName = "Smith, John" },
+            new PersonSearchItem { PersonId = 32102, ParticipantId = 482, FirstName = "Jane", LastName = "West", FullName = "West, Jane" },
+            new PersonSearchItem { PersonId = 32102, ParticipantId = 483, FirstName = "Jane", LastName = "West", FullName = "West, Jane" }
+        ]);
+
+        var result = await _orderService.GetReassignmentJudgesAsync(CancellationToken.None);
+
+        Assert.True(result.Succeeded);
+        var judge = Assert.Single(result.Payload);
+        Assert.Equal(32101, judge.JudgeId);
+        Assert.Equal("Smith, JA", judge.DisplayName);
         _reassignmentUsers.VerifyNoOtherCalls();
     }
 
     private void SetReassignmentJudges(Order order)
     {
         _mockOrderRepo.Setup(repo => repo.GetByIdAsync(order.Id)).ReturnsAsync(order);
-        _mockJudgeService.Setup(service => service.GetJudges(null, null)).ReturnsAsync(
+        _mockJudgeService.Setup(service => service.GetJudges(
+            It.Is<List<string>>(codes => MatchesReassignmentPositionCodes(codes)), null)).ReturnsAsync(
         [
             new PersonSearchItem { PersonId = 99, ParticipantId = 91, FirstName = "Original", LastName = "Judge" },
-            new PersonSearchItem { PersonId = 32101, ParticipantId = 481, FirstName = "New", LastName = "Judge" },
+            new PersonSearchItem { PersonId = 32101, ParticipantId = 481, FirstName = "New", LastName = "Judge", FullName = "Judge, New" },
             new PersonSearchItem { PersonId = 32102, ParticipantId = 482, FirstName = "Final", LastName = "Judge" }
         ]);
     }
+
+    private static bool MatchesReassignmentPositionCodes(List<string> codes) =>
+        codes is not null && codes.SequenceEqual(
+        [
+            JudgeService.CHIEF_JUDGE,
+            JudgeService.ASSOC_CHIEF_JUDGE,
+            JudgeService.REGIONAL_ADMIN_JUDGE,
+            JudgeService.PUISNE_JUDGE,
+            JudgeService.SENIOR_JUDGE
+        ]);
 
     [Theory]
     [InlineData(OrderStatus.Pending, SubmitStatus.Pending, false, false)]

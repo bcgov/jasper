@@ -255,7 +255,7 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
             return OperationResult<OrderReassignmentJudge[]>.Failure(ReassignmentListingUnavailable);
         }
 
-        var duplicateJudgeIds = listing.Payload.GroupBy(judge => judge.Name)
+        var duplicateJudgeIds = listing.Payload.GroupBy(judge => judge.DisplayName)
             .Where(group => group.Count() > 1)
             .SelectMany(group => group.Select(judge => judge.PersonId))
             .ToArray();
@@ -274,7 +274,7 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
 
         cancellationToken.ThrowIfCancellationRequested();
         return OperationResult<OrderReassignmentJudge[]>.Success(listing.Payload
-            .Select(judge => new OrderReassignmentJudge(judge.PersonId, judge.Name,
+            .Select(judge => new OrderReassignmentJudge(judge.PersonId, judge.DisplayName,
                 emails.GetValueOrDefault(judge.PersonId))).ToArray());
     }
 
@@ -350,21 +350,32 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
         return true;
     }
 
-    private sealed record ReassignmentJudge(int PersonId, double ParticipantId, string Name);
+    private sealed record ReassignmentJudge(int PersonId, double ParticipantId, string Name, string DisplayName);
 
     private async Task<OperationResult<ReassignmentJudge[]>> GetActiveReassignmentJudgesAsync(CancellationToken cancellationToken)
     {
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var judges = await _judgeService.GetJudges().WaitAsync(cancellationToken);
+            var judges = await _judgeService.GetJudges(
+            [
+                JudgeService.CHIEF_JUDGE,
+                JudgeService.ASSOC_CHIEF_JUDGE,
+                JudgeService.REGIONAL_ADMIN_JUDGE,
+                JudgeService.PUISNE_JUDGE,
+                JudgeService.SENIOR_JUDGE
+            ]).WaitAsync(cancellationToken);
             var eligibleJudges = judges
                 .Where(judge => judge.PersonId > 0 && judge.ParticipantId is > 0
                     && double.IsFinite(judge.ParticipantId.Value))
-                .Select(judge => new ReassignmentJudge(judge.PersonId, judge.ParticipantId.Value,
-                    $"{judge.FirstName} {judge.LastName}".Trim()))
+                .Select(judge =>
+                {
+                    var name = $"{judge.FirstName} {judge.LastName}".Trim();
+                    var displayName = string.IsNullOrWhiteSpace(judge.FullName) ? name : judge.FullName.Trim();
+                    return new ReassignmentJudge(judge.PersonId, judge.ParticipantId.Value, name, displayName);
+                })
                 .Where(judge => judge.Name.Length > 0)
-                .Distinct()
+                .DistinctBy(judge => (judge.PersonId, judge.ParticipantId, judge.Name))
                 .GroupBy(judge => judge.PersonId)
                 .Where(group => group.Count() == 1)
                 .Select(group => group.Single())

@@ -107,7 +107,7 @@ public sealed class OrderReportingService(
         }
         catch
         {
-            stream.Dispose();
+            await stream.DisposeAsync();
             throw;
         }
     }
@@ -232,12 +232,9 @@ public sealed class OrderReportingService(
         var names = new Dictionary<int, string>();
         try
         {
-            foreach (var judge in judges)
+            foreach (var judge in judges.Where(judge => !string.IsNullOrWhiteSpace(judge.FullName)))
             {
-                if (!string.IsNullOrWhiteSpace(judge.FullName))
-                {
-                    names.TryAdd(judge.PersonId, judge.FullName);
-                }
+                names.TryAdd(judge.PersonId, judge.FullName);
             }
         }
         catch (Exception exception)

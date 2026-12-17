@@ -3,6 +3,8 @@ name: Publish Openshift Images
 on:
   workflow_dispatch:
   push:
+    branches:
+      - master
     paths:
       - 'docker/openshift/**'
       - 'openshift/**'
@@ -11,12 +13,9 @@ env:
   GITHUB_IMAGE_REPO: ghcr.io/bcgov/jasper
   SRC_PATH: ../../docker/openshift
 
-permissions:
-  id-token: write
-  packages: write
-
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -62,8 +61,10 @@ jobs:
             ${{ env.GITHUB_IMAGE_REPO }}/${{ env.IMAGE }}
           tags: |
             type=raw,value=latest
+            type=sha,format=long
 
       - name: Build and Push Image to ghcr.io
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           push: true
@@ -74,3 +75,15 @@ jobs:
           file: ${{ env.DOCKERFILE }}
           build-args: |
             SRC=${{ env.SRC_PATH }}
+
+      - name: Report Published Image
+        env:
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          image_repository="${GITHUB_IMAGE_REPO}/${IMAGE}"
+          {
+            printf '### Published OpenShift image\n\n'
+            printf -- '- Image repository: `%s`\n' "$image_repository"
+            printf -- '- Source commit: `%s`\n' "$GITHUB_SHA"
+            printf -- '- Image reference: `%s@%s`\n' "$image_repository" "$IMAGE_DIGEST"
+          } >> "$GITHUB_STEP_SUMMARY"

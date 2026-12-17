@@ -84,12 +84,13 @@ public sealed class OrdersSearchEndpointTests
     [Theory]
     [InlineData(SiteMinderAuthenticationHandler.SiteMinder, OrderStatus.OrderMade)]
     [InlineData(OpenIdConnectDefaults.AuthenticationScheme, (OrderStatus)99)]
-    public async Task AdministrativeDetailsUseOnlyTheMongoIdAndAllowHistoricalOrders(string scheme, OrderStatus status)
+    [InlineData(SiteMinderAuthenticationHandler.SiteMinder, OrderStatus.Pending)]
+    public async Task AdministrativeDetailsUseOnlyTheMongoIdAndReportAutomaticReassignment(string scheme, OrderStatus status)
     {
         await using var api = new OrdersEndpoint();
         using var cancellation = new CancellationTokenSource();
         var principal = User(scheme, Permission.VIEW_ORDER_ADMIN_DETAILS);
-        var received = new DateTime(2026, 1, 16, 7, 0, 0, DateTimeKind.Utc);
+        var received = new DateTime(2000, 1, 16, 7, 0, 0, DateTimeKind.Utc);
         api.Repository.Setup(repository => repository.GetByIdAsync(OrderId, cancellation.Token))
             .ReturnsAsync(Record(12, "Historical judge", received) with
             {
@@ -105,18 +106,28 @@ public sealed class OrdersSearchEndpointTests
         Assert.Contains("no-store", response.CacheControl);
         using var json = JsonDocument.Parse(response.Body);
         var details = json.RootElement;
-        Assert.Equal(15, details.EnumerateObject().Count());
+        Assert.Equal(16, details.EnumerateObject().Count());
         Assert.Equal(OrderId, details.GetProperty("orderId").GetString());
         Assert.Equal(12, details.GetProperty("judgeId").GetInt32());
         Assert.Equal("Historical judge", details.GetProperty("judgeName").GetString());
         var serializedStatus = details.GetProperty("status");
-        if (status == OrderStatus.OrderMade)
+        if (Enum.IsDefined(status))
         {
-            Assert.Equal("OrderMade", serializedStatus.GetString());
+            Assert.Equal(status.ToString(), serializedStatus.GetString());
         }
         else
         {
             Assert.Equal((int)status, serializedStatus.GetInt32());
+        }
+
+        var remaining = details.GetProperty("automaticReassignmentDaysRemaining");
+        if (status == OrderStatus.Pending)
+        {
+            Assert.Equal(0, remaining.GetInt32());
+        }
+        else
+        {
+            Assert.Equal(JsonValueKind.Null, remaining.ValueKind);
         }
         Assert.False(details.TryGetProperty("persistedJudgeName", out _));
         api.Repository.VerifyAll();
@@ -220,7 +231,8 @@ public sealed class OrdersSearchEndpointTests
             OrderSearchSortField.Received, true, CancellationToken.None)).ReturnsAsync(new OrderSearchPage(
             [Record(CurrentJudge, "Judge one", receivedUtc) with
                 {
-                    PriorityCode = "OTHR", UpdatedUtc = receivedUtc.AddMinutes(1), ProcessedUtc = receivedUtc.AddMinutes(2)
+                    PriorityCode = "OTHR", UpdatedUtc = receivedUtc.AddMinutes(1), ProcessedUtc = receivedUtc.AddMinutes(2),
+                    ReassignmentNotificationsSent = 3
                 },
                 Record(12, "Judge two", null) with
                 {
@@ -716,6 +728,8 @@ public sealed class OrdersSearchEndpointTests
             builder.Services.AddSingleton(Mock.Of<IFileUploadProcessor>());
             builder.Services.AddScoped<IValidator<OrderSearchRequest>, OrderSearchRequestValidator>();
             builder.Configuration["Caching:LookupExpiryMinutes"] = "5";
+            builder.Configuration["ORDER_REASSIGNMENT_THRESHOLD_DAYS"] = "10";
+            builder.Configuration["ORDER_MAX_REASSIGNMENT_NOTIFICATIONS"] = "1";
             builder.Services.AddHttpClient<LookupCodeServicesClient>();
             builder.Services.AddSingleton<IAppCache>(new CachingService());
             builder.Services.AddSingleton(Mock.Of<IDocumentCategoryService>());

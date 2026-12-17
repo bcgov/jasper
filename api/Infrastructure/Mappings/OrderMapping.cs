@@ -16,8 +16,9 @@ public class OrderMapping : IRegister
     {
         config.NewConfig<OrderSearchRecord, OrderAdminDetailsResponse>()
             .MapToConstructor(true)
-            // The reporting service supplies the resolved judge name.
+            // The reporting service supplies the resolved judge name and reassignment timeline.
             .Map(dest => dest.JudgeName, _ => string.Empty)
+            .Ignore(dest => dest.AutomaticReassignmentDaysRemaining)
             .Map(dest => dest.ReceivedUtc, src => OrderReportingService.ToReportTimestamp(src.ReceivedUtc))
             .Map(dest => dest.UpdatedUtc, src => OrderReportingService.ToReportTimestamp(src.UpdatedUtc))
             .Map(dest => dest.ProcessedUtc, src => OrderReportingService.ToReportTimestamp(src.ProcessedUtc));

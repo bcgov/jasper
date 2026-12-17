@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using CsvHelper;
 using Mapster;
 using MapsterMapper;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Moq;
 using PCSSCommon.Models;
@@ -29,13 +30,15 @@ public sealed class OrderReportingServiceTests
     private readonly Mock<IOrderQueryRepository> _repository = new();
     private readonly Mock<IJudgeService> _judges = new();
     private readonly Mock<ILogger<OrderReportingService>> _logger = new();
+    private readonly IConfiguration _configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();
     private readonly OrderReportingService _service;
 
     public OrderReportingServiceTests()
     {
         var config = new TypeAdapterConfig();
         OrderMapping.Register(config);
-        _service = new OrderReportingService(_repository.Object, _judges.Object, new Mapper(config), _logger.Object);
+        _service = new OrderReportingService(_repository.Object, _judges.Object, new Mapper(config), _logger.Object,
+            _configuration);
         _judges.Setup(judges => judges.GetJudges(null, null)).ReturnsAsync(Array.Empty<PersonSearchItem>());
         SetupSearch().ReturnsAsync(new OrderSearchPage([], 0));
     }
@@ -116,6 +119,111 @@ public sealed class OrderReportingServiceTests
             FileNumber: null,
             StyleOfCause: null,
             Location: null), details);
+    }
+
+    [Theory]
+    [InlineData("10", 0)]
+    [InlineData(null, null)]
+    public async Task DetailsRemainsAvailableWhenTheJudgeListingFails(string? threshold, int? expected)
+    {
+        _configuration["ORDER_REASSIGNMENT_THRESHOLD_DAYS"] = threshold;
+        _configuration["ORDER_MAX_REASSIGNMENT_NOTIFICATIONS"] = "1";
+        _repository.Setup(repository => repository.GetByIdAsync(OrderId, CancellationToken.None))
+            .ReturnsAsync(Row(52, "Stored name") with
+            {
+                Status = OrderStatus.Pending,
+                SubmitStatus = SubmitStatus.Pending,
+                ReceivedUtc = new DateTime(2000, 1, 1, 2, 0, 0, DateTimeKind.Utc)
+            });
+        _judges.Setup(judges => judges.GetJudges(null, null)).ThrowsAsync(new TimeoutException());
+
+        var details = await _service.GetOrderDetailsAsync(OrderId, CancellationToken.None);
+
+        Assert.NotNull(details);
+        Assert.Equal(expected, details.AutomaticReassignmentDaysRemaining);
+        Assert.Equal("Stored name", details.JudgeName);
+        _repository.Verify(repository => repository.GetByIdAsync(OrderId, CancellationToken.None), Times.Once);
+        _repository.VerifyNoOtherCalls();
+        _judges.Verify(judges => judges.GetJudges(null, null), Times.Once);
+        _judges.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(0, "10", "1", 0, null, 10)]
+    [InlineData(0, "10", "1", 1, null, null)]
+    [InlineData(5, "10", "1", 0, "OTHR", 5)]
+    [InlineData(8, "10", "1", 0, "CRTD", 2)]
+    [InlineData(9, "10", "1", 0, null, 1)]
+    [InlineData(10, "10", "1", 0, null, 0)]
+    [InlineData(11, "10", "1", 0, null, 0)]
+    [InlineData(4, "7", "3", 2, null, 3)]
+    [InlineData(4, "7", "3", 3, null, null)]
+    [InlineData(4, "7", "3", 4, null, null)]
+    public void AutomaticReassignmentUsesStoredCalendarDateAndConfiguredLimits(int ageInDays, string threshold,
+        string maximum, int notificationsSent, string? priority, int? expected)
+    {
+        _configuration["ORDER_REASSIGNMENT_THRESHOLD_DAYS"] = threshold;
+        _configuration["ORDER_MAX_REASSIGNMENT_NOTIFICATIONS"] = maximum;
+        var today = new DateTime(2026, 12, 16);
+        var record = Row(52, "Stored name") with
+        {
+            Status = OrderStatus.Pending,
+            SubmitStatus = SubmitStatus.Pending,
+            ReceivedUtc = DateTime.SpecifyKind(today.AddDays(-ageInDays).AddHours(2), DateTimeKind.Utc),
+            PriorityCode = priority,
+            ReassignmentNotificationsSent = notificationsSent
+        };
+
+        Assert.Equal(expected, _service.GetAutomaticReassignmentDaysRemaining(record, today));
+    }
+
+    [Theory]
+    [InlineData(null, "1", 0, null)]
+    [InlineData("", "1", 0, null)]
+    [InlineData("10", null, 0, null)]
+    [InlineData("10", "", 0, null)]
+    [InlineData(null, null, 0, null)]
+    [InlineData("invalid", "1", 0, 10)]
+    [InlineData("10", "invalid", 0, 10)]
+    [InlineData("10", "invalid", 1, null)]
+    [InlineData("invalid", "invalid", 0, 10)]
+    [InlineData(" ", "\t", 0, 10)]
+    public void AutomaticReassignmentRequiresNonEmptySettingsAndUsesFallbacksForNonNumericValues(
+        string? threshold, string? maximum, int notificationsSent, int? expected)
+    {
+        _configuration["ORDER_REASSIGNMENT_THRESHOLD_DAYS"] = threshold;
+        _configuration["ORDER_MAX_REASSIGNMENT_NOTIFICATIONS"] = maximum;
+        var today = new DateTime(2026, 12, 16);
+        var record = Row(52, "Stored name") with
+        {
+            Status = OrderStatus.Pending,
+            SubmitStatus = SubmitStatus.Pending,
+            ReceivedUtc = today,
+            ReassignmentNotificationsSent = notificationsSent
+        };
+
+        Assert.Equal(expected, _service.GetAutomaticReassignmentDaysRemaining(record, today));
+    }
+
+    [Theory]
+    [InlineData(OrderStatus.OrderMade, SubmitStatus.Pending, true)]
+    [InlineData(OrderStatus.Pending, SubmitStatus.Sending, true)]
+    [InlineData(OrderStatus.Pending, null, true)]
+    [InlineData(OrderStatus.Pending, SubmitStatus.Pending, false)]
+    public void AutomaticReassignmentRequiresPendingStatusesAndAKnownReceivedDate(
+        OrderStatus status, SubmitStatus? submitStatus, bool hasReceivedDate)
+    {
+        _configuration["ORDER_REASSIGNMENT_THRESHOLD_DAYS"] = "10";
+        _configuration["ORDER_MAX_REASSIGNMENT_NOTIFICATIONS"] = "1";
+        var today = new DateTime(2026, 12, 16);
+        var record = Row(52, "Stored name") with
+        {
+            Status = status,
+            SubmitStatus = submitStatus,
+            ReceivedUtc = hasReceivedDate ? today : null
+        };
+
+        Assert.Null(_service.GetAutomaticReassignmentDaysRemaining(record, today));
     }
 
     [Fact]

@@ -34,7 +34,7 @@ public sealed class OrderQueryRepository(JasperDbContext context) : IOrderQueryR
     public async Task<OrderSearchRecord?> GetByIdAsync(string id, CancellationToken cancellationToken = default)
     {
         var match = context.Orders.AsNoTracking().Where(order => order.Id == id).Take(1);
-        await foreach (var record in ReadRecordsAsync(match, cancellationToken))
+        await foreach (var record in ReadRecordsAsync(match, cancellationToken, includeReassignmentCount: true))
         {
             return record;
         }
@@ -155,7 +155,7 @@ public sealed class OrderQueryRepository(JasperDbContext context) : IOrderQueryR
     }
 
     private static async IAsyncEnumerable<OrderSearchRecord> ReadRecordsAsync(IQueryable<Order> orders,
-        [EnumeratorCancellation] CancellationToken cancellationToken)
+        [EnumeratorCancellation] CancellationToken cancellationToken, bool includeReassignmentCount = false)
     {
         // Keep the scalar projection in the form translated by MongoDB EF Core, including nullable casts for missing fields.
         var rows = orders.Select(order => new
@@ -174,7 +174,8 @@ public sealed class OrderQueryRepository(JasperDbContext context) : IOrderQueryR
             order.ProcessedDate,
             order.OrderRequest.FullFileNo,
             order.StyleOfCause,
-            order.OrderRequest.CourtLocationDesc
+            order.OrderRequest.CourtLocationDesc,
+            ReassignmentNotificationsSent = includeReassignmentCount ? (int?)order.ReassignmentNotificationsSent : null
         });
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -183,7 +184,10 @@ public sealed class OrderQueryRepository(JasperDbContext context) : IOrderQueryR
             cancellationToken.ThrowIfCancellationRequested();
             yield return new OrderSearchRecord(row.Id, row.PackageId, row.JudgeId, row.SentToName,
                 row.CourtListTypeCd, row.PriorityType, row.Status, row.SubmitStatus, row.Signed, row.Ent_Dtm,
-                row.Upd_Dtm, row.ProcessedDate, row.FullFileNo, row.StyleOfCause, row.CourtLocationDesc);
+                row.Upd_Dtm, row.ProcessedDate, row.FullFileNo, row.StyleOfCause, row.CourtLocationDesc)
+            {
+                ReassignmentNotificationsSent = row.ReassignmentNotificationsSent ?? 0
+            };
         }
     }
 }

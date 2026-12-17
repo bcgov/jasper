@@ -59,6 +59,7 @@
         <v-row align="start" dense>
           <v-col cols="7" sm="6" md="4" lg="3">
             <v-autocomplete
+              autocomplete="off"
               v-model="selectedJudgeId"
               label="New assigned judge"
               :items="targetJudges"
@@ -71,6 +72,7 @@
                 judgeListStatus !== 'loaded' ||
                 reassigning ||
                 deleting ||
+                pendingReassignment !== null ||
                 refreshFailure
               "
               class="reassignment-select"
@@ -83,8 +85,8 @@
             <v-btn
               :color="canSubmit ? 'primary' : undefined"
               :loading="reassigning"
-              :disabled="!canSubmit"
-              @click="reassign"
+              :disabled="!canSubmit || pendingReassignment !== null"
+              @click="requestReassignment"
             >
               Reassign
             </v-btn>
@@ -98,9 +100,10 @@
     </v-alert>
     <v-dialog
       v-if="deletableOrder"
-      v-model="confirmingDeletion"
+      :model-value="confirmingDeletion"
       max-width="480"
       aria-labelledby="delete-order-title"
+      @update:model-value="updateDeletionConfirmation"
     >
       <template #activator="{ props: activatorProps }">
         <v-btn
@@ -109,7 +112,7 @@
           variant="outlined"
           class="mt-4"
           :loading="deleting"
-          :disabled="deleting || reassigning"
+          :disabled="deleting || reassigning || pendingReassignment !== null"
         >
           Delete Order
         </v-btn>
@@ -128,6 +131,62 @@
             @click="deleteOrder"
           >
             Delete Order
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+    <v-dialog
+      v-if="reassignmentDetails"
+      :model-value="pendingReassignment !== null"
+      max-width="960"
+      aria-labelledby="reassign-order-title"
+      @update:model-value="updateReassignmentConfirmation"
+    >
+      <v-card v-if="pendingReassignment">
+        <v-card-title id="reassign-order-title">
+          Confirm order reassignment
+        </v-card-title>
+        <v-card-text>
+          Are you sure you want to reassign this order to
+          {{ pendingReassignment.displayName }}?
+          <v-alert
+            type="info"
+            color="surface-light"
+            border="start"
+            border-color="primary"
+            class="mt-4"
+          >
+            <template #title>
+              <template v-if="pendingReassignment.daysRemaining === 0">
+                This order is already eligible for automatic reassignment.
+              </template>
+              <template v-else>
+                {{ pendingReassignment.daysRemaining }}
+                {{ pendingReassignment.daysRemaining === 1 ? 'day' : 'days' }}
+                remaining before automatic reassignment
+              </template>
+            </template>
+            <template v-if="pendingReassignment.daysRemaining === 0">
+              If the order remains unprocessed, it may be reassigned to the
+              Regional Administrative Judge (RAJ) during the next scheduled
+              automatic reassignment.
+            </template>
+            <template v-else>
+              Manually reassigning this order will not reset the automatic
+              reassignment period. If the order remains unprocessed, it may be
+              automatically reassigned to the Regional Administrative Judge
+              (RAJ).
+            </template>
+          </v-alert>
+        </v-card-text>
+        <v-card-actions>
+          <v-btn @click="pendingReassignment = null">Cancel</v-btn>
+          <v-btn
+            color="primary"
+            :disabled="!canConfirmReassignment"
+            @click="confirmReassignment"
+          >
+            Reassign
           </v-btn>
         </v-card-actions>
       </v-card>
@@ -235,6 +294,12 @@
   const judges = shallowRef<OrderReassignmentJudge[]>([]);
   const judgeListStatus = ref<'idle' | 'loading' | 'loaded' | 'error'>('idle');
   const selectedJudgeId = ref<number | null>(null);
+  const pendingReassignment = shallowRef<{
+    orderId: string;
+    judgeId: number;
+    displayName: string;
+    daysRemaining: number;
+  } | null>(null);
   const reassigning = ref(false);
   const refreshFailure = ref(false);
   const reassignmentFeedback = shallowRef<{
@@ -261,6 +326,9 @@
           : displayName,
     }));
   });
+  const selectedTarget = computed(() =>
+    targetJudges.value.find(({ judgeId }) => judgeId === selectedJudgeId.value)
+  );
   const canSubmit = computed(
     () =>
       isEligible.value &&
@@ -269,10 +337,22 @@
       !confirmingDeletion.value &&
       !refreshFailure.value &&
       judgeListStatus.value === 'loaded' &&
-      targetJudges.value.some(
-        ({ judgeId }) => judgeId === selectedJudgeId.value
-      )
+      selectedTarget.value !== undefined
   );
+  const canConfirmReassignment = computed(() => {
+    const pending = pendingReassignment.value;
+    const target = selectedTarget.value;
+    return (
+      pending !== null &&
+      canSubmit.value &&
+      pending.orderId === props.orderId &&
+      target !== undefined &&
+      pending.judgeId === target.judgeId &&
+      pending.displayName === target.displayName &&
+      pending.daysRemaining ===
+        reassignmentDetails.value?.automaticReassignmentDaysRemaining
+    );
+  });
   const lookups = shallowRef({
     types: [] as LookupCode[],
     priorities: [] as LookupCode[],
@@ -363,7 +443,10 @@
 
       const scope = new AbortController();
       reassignmentScope = scope;
-      onCleanup(() => scope.abort());
+      onCleanup(() => {
+        scope.abort();
+        pendingReassignment.value = null;
+      });
     },
     { immediate: true, flush: 'sync' }
   );
@@ -384,6 +467,26 @@
     { immediate: true, flush: 'sync' }
   );
 
+  watch(
+    canConfirmReassignment,
+    (canConfirm) => {
+      if (!canConfirm) pendingReassignment.value = null;
+    },
+    { flush: 'sync' }
+  );
+
+  function updateDeletionConfirmation(open: boolean) {
+    if (
+      !open ||
+      (deletableOrder.value &&
+        !deleting.value &&
+        !reassigning.value &&
+        !pendingReassignment.value)
+    ) {
+      confirmingDeletion.value = open;
+    }
+  }
+
   async function deleteOrder() {
     const details = deletableOrder.value;
     const signal = deletionScope?.signal;
@@ -391,6 +494,7 @@
       !confirmingDeletion.value ||
       deleting.value ||
       reassigning.value ||
+      pendingReassignment.value ||
       !details ||
       !signal ||
       signal.aborted
@@ -493,20 +597,50 @@
     }
   }
 
-  async function reassign() {
+  function updateReassignmentConfirmation(open: boolean) {
+    if (!open) pendingReassignment.value = null;
+  }
+
+  function requestReassignment() {
+    const details = reassignmentDetails.value;
+    const target = selectedTarget.value;
     const signal = reassignmentScope?.signal;
-    const judgeId = selectedJudgeId.value;
-    const orderId = props.orderId;
     if (
       !canSubmit.value ||
-      judgeId == null ||
-      state.value?.status !== 'loaded' ||
+      pendingReassignment.value ||
+      !details ||
+      !target ||
       !signal ||
       signal.aborted
     )
       return;
 
-    const details = state.value.details;
+    const daysRemaining = details.automaticReassignmentDaysRemaining;
+    if (daysRemaining != null) {
+      pendingReassignment.value = {
+        orderId: props.orderId,
+        ...target,
+        daysRemaining,
+      };
+      return;
+    }
+
+    void reassign(props.orderId, target.judgeId);
+  }
+
+  function confirmReassignment() {
+    const pending = pendingReassignment.value;
+    if (!pending || !canConfirmReassignment.value) return;
+
+    pendingReassignment.value = null;
+    void reassign(pending.orderId, pending.judgeId);
+  }
+
+  async function reassign(orderId: string, judgeId: number) {
+    const signal = reassignmentScope?.signal;
+    const details = reassignmentDetails.value;
+    if (!canSubmit.value || !details || !signal || signal.aborted) return;
+
     reassigning.value = true;
     reassignmentFeedback.value = null;
     try {

@@ -25,16 +25,20 @@ public sealed class OrderQueryRepositoryTests : OrderQueryMongoTest
     [OrderQueryMongoFact]
     public async Task GetByIdUsesOnlyTheMongoIdAndProjectsReportingFields()
     {
+        var notified = SyntheticOrder(2, Lower, judge: 22, signed: true, status: OrderStatus.OrderMade);
+        notified.Add("ReassignmentNotificationsSent", 2);
+        notified.Add("ReminderNotificationsSent", 5);
         await Orders.InsertManyAsync([
             SyntheticOrder(1, Lower),
-            SyntheticOrder(2, Lower, judge: 22, signed: true, status: OrderStatus.OrderMade),
+            notified,
             new BsonDocument("_id", ObjectId.Parse(IdText(3)))
         ]);
 
         var order = await Repository.GetByIdAsync(IdText(2));
         Assert.Equal(new OrderSearchRecord(IdText(2), 42, 22, "Filler", "PFM", "OTHR", OrderStatus.OrderMade,
             SubmitStatus.Pending, true, Lower, Lower.AddMinutes(10), Lower.AddMinutes(20), "SYNTHETIC-2", "Style 2",
-            "Synthetic court"), order);
+            "Synthetic court")
+        { ReassignmentNotificationsSent = 2 }, order);
         Assert.Equal(new OrderSearchRecord(IdText(3), null, null, null, null, null, null, null, null, null, null,
             null, null, null, null), await Repository.GetByIdAsync(IdText(3)));
         Assert.Null(await Repository.GetByIdAsync(IdText(4)));
@@ -47,7 +51,7 @@ public sealed class OrderQueryRepositoryTests : OrderQueryMongoTest
                 stage.AsBsonDocument.Contains("$sort") || stage.AsBsonDocument.Contains("$skip")
                     || stage.AsBsonDocument.Contains("$count"));
         });
-        AssertWireFields(ReportFields, "_v");
+        AssertWireFields(ReportFields, "_v", "ReassignmentNotificationsSent");
         Assert.Empty(Context.ChangeTracker.Entries());
     }
 
@@ -344,6 +348,7 @@ public sealed class OrderQueryRepositoryTests : OrderQueryMongoTest
             SyntheticOrder(13, Lower, judge: 22),
             SyntheticOrder(14, Lower, judge: 0)
         ];
+        rows[0]["ReassignmentNotificationsSent"] = 2;
         rows[1]["OrderRequest"]["Referral"]["PriorityType"] = BsonNull.Value;
         rows[1]["SubmitStatus"] = BsonNull.Value;
         rows[1]["ProcessedDate"] = BsonNull.Value;

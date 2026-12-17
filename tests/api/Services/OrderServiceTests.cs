@@ -1208,7 +1208,7 @@ public class OrderServiceTests : ServiceTestBase
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
-    public async Task ReassignOrder_PreservesTheFirstRecipientAcrossRepeatedAssignmentsAndReturn(int reassignmentNotifications)
+    public async Task ReassignOrder_LeavesOriginalRecipientUnsetAcrossRepeatedAssignmentsAndReturn(int reassignmentNotifications)
     {
         var order = CreateOrder();
         order.JudgeId = 99;
@@ -1233,8 +1233,8 @@ public class OrderServiceTests : ServiceTestBase
         Assert.Equal(32101, first.Payload.JudgeId);
         Assert.Equal(481d, order.OrderRequest.Referral.SentToPartId);
         Assert.Equal("New Judge", order.OrderRequest.Referral.SentToName);
-        Assert.Equal(91d, order.OriginalSentToPartId);
-        Assert.Equal("Original Judge", order.OriginalSentToName);
+        Assert.Null(order.OriginalSentToPartId);
+        Assert.Null(order.OriginalSentToName);
 
         var second = await _orderService.ReassignOrderAsync(order.Id, new(32102), null, CancellationToken.None);
 
@@ -1242,8 +1242,8 @@ public class OrderServiceTests : ServiceTestBase
         Assert.Equal(32102, order.JudgeId);
         Assert.Equal(482d, order.OrderRequest.Referral.SentToPartId);
         Assert.Equal("Final Judge", order.OrderRequest.Referral.SentToName);
-        Assert.Equal(91d, order.OriginalSentToPartId);
-        Assert.Equal("Original Judge", order.OriginalSentToName);
+        Assert.Null(order.OriginalSentToPartId);
+        Assert.Null(order.OriginalSentToName);
 
         var returned = await _orderService.ReassignOrderAsync(order.Id, new(99), null, CancellationToken.None);
 
@@ -1251,8 +1251,8 @@ public class OrderServiceTests : ServiceTestBase
         Assert.Equal(99, order.JudgeId);
         Assert.Equal(91d, order.OrderRequest.Referral.SentToPartId);
         Assert.Equal("Original Judge", order.OrderRequest.Referral.SentToName);
-        Assert.Equal(91d, order.OriginalSentToPartId);
-        Assert.Equal("Original Judge", order.OriginalSentToName);
+        Assert.Null(order.OriginalSentToPartId);
+        Assert.Null(order.OriginalSentToName);
         Assert.Equal(SubmitStatus.Pending, order.SubmitStatus);
         Assert.Equal(OrderStatus.Pending, order.Status);
         Assert.Equal(2, order.ReminderNotificationsSent);
@@ -1269,6 +1269,9 @@ public class OrderServiceTests : ServiceTestBase
     [InlineData(91d, "Original Judge")]
     [InlineData(91d, null)]
     [InlineData(null, "Original Judge")]
+    [InlineData(null, "")]
+    [InlineData(null, " ")]
+    [InlineData(null, " Original Judge ")]
     public async Task ReassignOrder_PreservesExistingHistoricalValues(double? originalPartId, string originalName)
     {
         var order = CreateOrder();

@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using CsvHelper;
 using MapsterMapper;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using MongoDB.Bson;
 using PCSSCommon.Models;
@@ -32,7 +33,8 @@ public sealed class OrderReportingService(
     IOrderQueryRepository repository,
     IJudgeService judgeService,
     IMapper mapper,
-    ILogger<OrderReportingService> logger) : IOrderReportingService
+    ILogger<OrderReportingService> logger,
+    IConfiguration configuration) : IOrderReportingService
 {
     private const string FormulaTriggers = "=+-@\t\r\n";
     private const char FormulaEscape = '\'';
@@ -60,7 +62,46 @@ public sealed class OrderReportingService(
         var judgeNames = BuildJudgeNameLookup(await GetJudgesAsync().WaitAsync(cancellationToken));
         cancellationToken.ThrowIfCancellationRequested();
         var judgeName = ResolveJudgeName(judgeNames, record.JudgeId, record.PersistedJudgeName);
-        return mapper.Map<OrderAdminDetailsResponse>(record) with { JudgeName = judgeName };
+        return mapper.Map<OrderAdminDetailsResponse>(record) with
+        {
+            JudgeName = judgeName,
+            AutomaticReassignmentDaysRemaining = GetAutomaticReassignmentDaysRemaining(record, BcTimeZone.Today)
+        };
+    }
+
+    internal int? GetAutomaticReassignmentDaysRemaining(OrderSearchRecord record, DateTime today)
+    {
+        if (record.Status != OrderStatus.Pending || record.SubmitStatus != SubmitStatus.Pending
+            || record.ReceivedUtc is not { } received)
+        {
+            return null;
+        }
+
+        var thresholdValue = configuration["ORDER_REASSIGNMENT_THRESHOLD_DAYS"];
+        var maximumValue = configuration["ORDER_MAX_REASSIGNMENT_NOTIFICATIONS"];
+        if (string.IsNullOrEmpty(thresholdValue) || string.IsNullOrEmpty(maximumValue))
+        {
+            return null;
+        }
+
+        var thresholdDays = int.TryParse(thresholdValue, out var threshold)
+            ? threshold : 10;
+        var maxNotifications = int.TryParse(maximumValue, out var maximum)
+            ? maximum : 1;
+        if (record.ReassignmentNotificationsSent >= maxNotifications)
+        {
+            return null;
+        }
+
+        // Like OrderReminderJob, compare the stored Ent_Dtm date without converting it to BC time.
+        var remainingDays = (long)thresholdDays - (today - received.Date).Days;
+        if (remainingDays > int.MaxValue)
+        {
+            logger.LogWarning("Automatic reassignment days remaining for order {OrderId} exceeds the reporting range.", record.OrderId);
+            return null;
+        }
+
+        return (int)Math.Max(0, remainingDays);
     }
 
     public async Task<OrderSearchResponse> SearchAsync(OrderSearchRequest request, CancellationToken cancellationToken)

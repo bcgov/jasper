@@ -52,6 +52,7 @@ export interface OrderAdminDetailsResponse extends OrderSearchRow {
   fileNumber?: string | null;
   styleOfCause?: string | null;
   location?: string | null;
+  automaticReassignmentDaysRemaining?: number | null;
 }
 
 export interface OrderReassignmentJudge {

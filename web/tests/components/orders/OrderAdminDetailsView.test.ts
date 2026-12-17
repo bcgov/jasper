@@ -109,7 +109,12 @@ function displayedFields(wrapper: ReturnType<typeof mountDetails>['wrapper']) {
 enableAutoUnmount(afterEach);
 
 const reassignmentPermissions = [PERMISSIONS.VIEW_ORDER_ADMIN_DETAILS, PERMISSIONS.REASSIGN_ORDERS];
-const pendingDetails: OrderAdminDetailsResponse = { ...details, status: 'Pending', submitStatus: 'Pending' };
+const pendingDetails: OrderAdminDetailsResponse = {
+  ...details,
+  status: 'Pending',
+  submitStatus: 'Pending',
+  automaticReassignmentDaysRemaining: null,
+};
 const judgeOptions = [
   { judgeId: 500, displayName: 'Assigned Judge' },
   { judgeId: 550, displayName: 'New Judge' },
@@ -119,14 +124,20 @@ const savedAssignment: OrderReassignmentResponse = {
   judgeName: 'New Judge',
 };
 
-function mountReassignment() {
-  getOrderAdminDetails.mockResolvedValue(pendingDetails);
+function mountReassignment(order = pendingDetails) {
+  getOrderAdminDetails.mockResolvedValue(order);
   getOrderReassignmentJudges.mockResolvedValue(judgeOptions);
   return mountDetails({ permissions: reassignmentPermissions });
 }
 
 function reassignButton(wrapper: ReturnType<typeof mountDetails>['wrapper']) {
   return wrapper.findAllComponents(VBtn).find((button) => button.text() === 'Reassign')!;
+}
+
+function confirmReassignmentButton(wrapper: ReturnType<typeof mountDetails>['wrapper']) {
+  const buttons = wrapper.findAllComponents(VBtn).filter((button) => button.text() === 'Reassign');
+  expect(buttons).toHaveLength(2);
+  return buttons[1]!;
 }
 
 describe('administrative order reassignment', () => {
@@ -164,7 +175,7 @@ describe('administrative order reassignment', () => {
   });
 
   it.each([550, 551])('uses eligible duplicate labels and submits judge ID %i', async (judgeId) => {
-    const { wrapper } = mountReassignment();
+    const { wrapper } = mountReassignment({ ...pendingDetails, automaticReassignmentDaysRemaining: 2 });
     getOrderReassignmentJudges.mockResolvedValueOnce([
       { judgeId: 500, displayName: 'Assigned Judge', email: 'assigned@example.com' },
       { judgeId: 549, displayName: 'Assigned Judge', email: 'other-assigned@example.com' },
@@ -188,6 +199,11 @@ describe('administrative order reassignment', () => {
     selector.vm.$emit('update:modelValue', judgeId);
     await flushPromises();
     await reassignButton(wrapper).trigger('click');
+    const email = judgeId === 550 ? 'alex.smith@example.com' : 'alex.smith2@example.com';
+    expect(wrapper.get('[role="dialog"]').text()).toContain(`Alex Smith (${email})?`);
+    expect(reassignOrder).not.toHaveBeenCalled();
+
+    await confirmReassignmentButton(wrapper).trigger('click');
     await flushPromises();
 
     expect(reassignOrder).toHaveBeenCalledExactlyOnceWith(orderId, { judgeId }, expect.any(AbortSignal));
@@ -214,6 +230,7 @@ describe('administrative order reassignment', () => {
     const action = reassignButton(wrapper);
     action.vm.$emit('click');
     action.vm.$emit('click');
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
     expect(reassignOrder).toHaveBeenCalledExactlyOnceWith(
       orderId,
       { judgeId: 550 },
@@ -228,6 +245,131 @@ describe('administrative order reassignment', () => {
     expect(wrapper.text()).toContain('Order reassigned.');
     expect(getOrderAdminDetails).toHaveBeenCalledTimes(2);
   });
+
+  it('reassigns directly when an older details response omits the warning', async () => {
+    const olderDetails = { ...pendingDetails };
+    delete olderDetails.automaticReassignmentDaysRemaining;
+    const { wrapper } = mountReassignment(olderDetails);
+    reassignOrder.mockResolvedValueOnce(savedAssignment);
+    await flushPromises();
+    wrapper.getComponent(VAutocomplete).vm.$emit('update:modelValue', 550);
+    await flushPromises();
+    await reassignButton(wrapper).trigger('click');
+
+    expect(reassignOrder).toHaveBeenCalledExactlyOnceWith(orderId, { judgeId: 550 }, expect.any(AbortSignal));
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+  });
+
+  it.each([
+    [2, '2 days remaining before automatic reassignment'],
+    [1, '1 day remaining before automatic reassignment'],
+    [0, 'This order is already eligible for automatic reassignment.'],
+  ] satisfies [number, string][])('warns before submitting with %i days remaining', async (daysRemaining, heading) => {
+    const { wrapper } = mountReassignment({ ...pendingDetails, automaticReassignmentDaysRemaining: daysRemaining });
+    await flushPromises();
+    const selector = wrapper.getComponent(VAutocomplete);
+    selector.vm.$emit('update:modelValue', 550);
+    await flushPromises();
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+
+    await reassignButton(wrapper).trigger('click');
+    const text = wrapper.get('[role="dialog"]').text().replace(/\s+/g, ' ');
+    expect(text).toContain('Confirm order reassignment');
+    expect(text).toContain('Are you sure you want to reassign this order to New Judge?');
+    expect(text).toContain(heading);
+    expect(text).toContain(daysRemaining === 0
+      ? 'during the next scheduled automatic reassignment.'
+      : 'Manually reassigning this order will not reset the automatic reassignment period.');
+    expect(reassignOrder).not.toHaveBeenCalled();
+
+    const cancel = wrapper.findAllComponents(VBtn).find((button) => button.text() === 'Cancel')!;
+    await cancel.trigger('click');
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    expect(selector.props('modelValue')).toBe(550);
+    expect(reassignOrder).not.toHaveBeenCalled();
+
+    await reassignButton(wrapper).trigger('click');
+    wrapper.getComponent(VDialog).vm.$emit('update:modelValue', false);
+    await flushPromises();
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    expect(selector.props('modelValue')).toBe(550);
+    expect(reassignOrder).not.toHaveBeenCalled();
+    expect(getOrderAdminDetails).toHaveBeenCalledOnce();
+  });
+
+  it('confirms exactly once and requires a new confirmation after failure', async () => {
+    const warningDetails = { ...pendingDetails, automaticReassignmentDaysRemaining: 0 };
+    const { wrapper } = mountReassignment(warningDetails);
+    getOrderAdminDetails.mockResolvedValueOnce({ ...warningDetails, ...savedAssignment });
+    reassignOrder.mockRejectedValueOnce(new Error('Mutation failed')).mockResolvedValueOnce(savedAssignment);
+    await flushPromises();
+    const selector = wrapper.getComponent(VAutocomplete);
+    selector.vm.$emit('update:modelValue', 550);
+    await flushPromises();
+
+    await reassignButton(wrapper).trigger('click');
+    const confirm = confirmReassignmentButton(wrapper);
+    confirm.vm.$emit('click');
+    confirm.vm.$emit('click');
+    await flushPromises();
+    expect(reassignOrder).toHaveBeenCalledExactlyOnceWith(orderId, { judgeId: 550 }, expect.any(AbortSignal));
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain('Unable to reassign the order.');
+    expect(selector.props('modelValue')).toBe(550);
+    expect(displayedFields(wrapper)['Assigned To']).toBe('Assigned Judge');
+
+    await reassignButton(wrapper).trigger('click');
+    expect(wrapper.get('[role="dialog"]').text()).toContain('This order is already eligible');
+    expect(reassignOrder).toHaveBeenCalledOnce();
+    await confirmReassignmentButton(wrapper).trigger('click');
+    await flushPromises();
+    expect(reassignOrder).toHaveBeenCalledTimes(2);
+    expect(reassignOrder).toHaveBeenLastCalledWith(orderId, { judgeId: 550 }, expect.any(AbortSignal));
+    expect(getOrderAdminDetails).toHaveBeenCalledTimes(2);
+    expect(displayedFields(wrapper)['Assigned To']).toBe('New Judge');
+    expect(wrapper.text()).toContain('Order reassigned.');
+    expect(selector.props('modelValue')).toBeNull();
+  });
+
+  it.each(['route', 'view permission', 'reassign permission', 'invalid target', 'different target', 'unmount'])(
+    'invalidates an open reassignment confirmation after a change in %s',
+    async (change) => {
+      const warningDetails = { ...pendingDetails, automaticReassignmentDaysRemaining: 2 };
+      getOrderAdminDetails.mockResolvedValueOnce(warningDetails).mockResolvedValueOnce({
+        ...warningDetails, orderId: nextId,
+      });
+      const { wrapper, store } = mountReassignment(warningDetails);
+      getOrderReassignmentJudges.mockResolvedValueOnce([
+        ...judgeOptions,
+        { judgeId: 551, displayName: 'Another Judge' },
+      ]);
+      await flushPromises();
+      const selector = wrapper.getComponent(VAutocomplete);
+      selector.vm.$emit('update:modelValue', 550);
+      await flushPromises();
+      await reassignButton(wrapper).trigger('click');
+      const staleConfirm = confirmReassignmentButton(wrapper);
+
+      if (change === 'route') {
+        await wrapper.setProps({ orderId: nextId });
+      } else if (change === 'view permission') {
+        store.userInfo!.permissions = [PERMISSIONS.REASSIGN_ORDERS];
+      } else if (change === 'reassign permission') {
+        store.userInfo!.permissions = [PERMISSIONS.VIEW_ORDER_ADMIN_DETAILS];
+      } else if (change === 'unmount') {
+        wrapper.unmount();
+      } else {
+        selector.vm.$emit('update:modelValue', change === 'invalid target' ? 500 : 551);
+      }
+      staleConfirm.vm.$emit('click');
+      await flushPromises();
+
+      expect(reassignOrder).not.toHaveBeenCalled();
+      if (change !== 'unmount') {
+        expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+      }
+    }
+  );
 
   it('keeps details visible and can retry a failed active judge listing', async () => {
     const { wrapper } = mountReassignment();
@@ -646,6 +788,42 @@ describe('administrative order deletion', () => {
 
     expect(wrapper.text()).toContain('Unable to load active judges.');
     expect(deletionButtons(wrapper)[0].props('disabled')).toBe(false);
+  });
+
+  it('keeps the two confirmations mutually exclusive and removes them after deletion', async () => {
+    getOrderAdminDetails.mockResolvedValueOnce({ ...pendingDetails, automaticReassignmentDaysRemaining: 1 });
+    getOrderReassignmentJudges.mockResolvedValueOnce(judgeOptions);
+    deleteAdminOrder.mockResolvedValueOnce();
+    const { wrapper } = mountDetails({ permissions: mutationPermissions });
+    await flushPromises();
+    wrapper.getComponent(VAutocomplete).vm.$emit('update:modelValue', 550);
+    await flushPromises();
+
+    await reassignButton(wrapper).trigger('click');
+    expect(deletionButtons(wrapper)[0].props('disabled')).toBe(true);
+    wrapper.getComponent(VDialog).vm.$emit('update:modelValue', true);
+    await flushPromises();
+    expect(wrapper.findAll('[role="dialog"]')).toHaveLength(1);
+    expect(wrapper.get('[role="dialog"]').text()).toContain('Confirm order reassignment');
+    expect(deleteAdminOrder).not.toHaveBeenCalled();
+    expect(reassignOrder).not.toHaveBeenCalled();
+
+    const cancel = wrapper.findAllComponents(VBtn).find((button) => button.text() === 'Cancel')!;
+    await cancel.trigger('click');
+    const confirmDeletion = await openDeletionConfirmation(wrapper);
+    expect(reassignButton(wrapper).props('disabled')).toBe(true);
+    reassignButton(wrapper).vm.$emit('click');
+    await flushPromises();
+    expect(wrapper.findAll('[role="dialog"]')).toHaveLength(1);
+    expect(wrapper.get('[role="dialog"]').text()).toContain('Delete order?');
+
+    await confirmDeletion.trigger('click');
+    await flushPromises();
+    expect(deleteAdminOrder).toHaveBeenCalledExactlyOnceWith(orderId, expect.any(AbortSignal));
+    expect(wrapper.text()).toContain('Order deleted');
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    expect(wrapper.findComponent(VAutocomplete).exists()).toBe(false);
+    expect(reassignOrder).not.toHaveBeenCalled();
   });
 
   it('blocks deletion through a reassignment and its details refresh', async () => {

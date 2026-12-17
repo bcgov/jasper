@@ -322,12 +322,6 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        if (order.OriginalSentToPartId is null && string.IsNullOrWhiteSpace(order.OriginalSentToName))
-        {
-            order.OriginalSentToPartId = referral.SentToPartId;
-            order.OriginalSentToName = referral.SentToName;
-        }
-
         order.JudgeId = judge.PersonId;
         referral.SentToPartId = judge.ParticipantId;
         referral.SentToName = judge.Name;

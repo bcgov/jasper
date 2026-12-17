@@ -17,7 +17,10 @@ public sealed record OrderSearchRecord(
     DateTime? ProcessedUtc,
     string? FileNumber,
     string? StyleOfCause,
-    string? Location);
+    string? Location)
+{
+    public int ReassignmentNotificationsSent { get; init; }
+}
 
 public sealed record OrderSearchPage(IReadOnlyList<OrderSearchRecord> Records, int TotalCount);
 

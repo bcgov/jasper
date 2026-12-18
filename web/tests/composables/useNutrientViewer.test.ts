@@ -49,6 +49,26 @@ describe('useNutrientViewer', () => {
     expect(subject.requireInstance()).toBe(instance);
   });
 
+  it('loads saved Instant JSON with the document', async () => {
+    const subject = createSubject();
+    const container = document.createElement('div');
+    const instantJSON = {
+      format: 'https://pspdfkit.com/instant-json/v1' as const,
+      annotations: [],
+    };
+    subject.viewerContainer.value = container;
+
+    await subject.loadViewer('document-data', instantJSON);
+
+    expect(load).toHaveBeenCalledWith({
+      container,
+      document: 'document-data',
+      instantJSON,
+      licenseKey: 'license-key',
+      useCDN: true,
+    });
+  });
+
   it('rejects loading before the container is mounted', async () => {
     const subject = createSubject();
 

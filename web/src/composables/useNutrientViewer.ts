@@ -1,5 +1,9 @@
 import type NutrientViewer from '@nutrient-sdk/viewer';
-import type { Instance, StandaloneConfiguration } from '@nutrient-sdk/viewer';
+import type {
+  Instance,
+  InstantJSON,
+  StandaloneConfiguration,
+} from '@nutrient-sdk/viewer';
 import { ref } from 'vue';
 
 type NutrientViewerApi = typeof NutrientViewer;
@@ -49,7 +53,10 @@ export function useNutrientViewer({
     return () => disposers.delete(disposer);
   }
 
-  async function loadViewer(document: string): Promise<Instance | undefined> {
+  async function loadViewer(
+    document: string,
+    instantJSON?: InstantJSON
+  ): Promise<Instance | undefined> {
     if (disposed) {
       throw new Error('Cannot load a disposed PDF viewer.');
     }
@@ -66,6 +73,7 @@ export function useNutrientViewer({
       ...configuration,
       container,
       document,
+      ...(instantJSON ? { instantJSON } : {}),
     };
 
     void nutrientViewer.preloadWorker(loadConfiguration).catch((error) => {
@@ -78,7 +86,7 @@ export function useNutrientViewer({
       const loadedInstance = await currentLoad;
 
       if (disposed) {
-        await nutrientViewer.unload(loadedInstance);
+        nutrientViewer.unload(loadedInstance);
         return undefined;
       }
 
@@ -125,7 +133,7 @@ export function useNutrientViewer({
 
       if (loadedInstance) {
         try {
-          await nutrientViewer.unload(loadedInstance);
+          nutrientViewer.unload(loadedInstance);
         } catch (error) {
           errors.push(error);
         }

@@ -35,12 +35,15 @@ namespace Scv.Api.Services
         private readonly SearchDateClient _searchDateClient;
         private readonly ReportServicesClient _reportServiceClient;
         private readonly IAppCache _cache;
+        private readonly int _cacheDurationSeconds;
         private readonly ClaimsPrincipal _user;
         private readonly IPcssConfigService _pcssConfigService;
         private readonly IMapper _mapper;
         private readonly string _applicationCode;
         private readonly string _requestAgencyIdentifierId;
         private readonly string _requestPartId;
+
+        private DateTimeOffset CacheExpiresAt => DateTimeOffset.UtcNow.AddSeconds(_cacheDurationSeconds);
 
         #endregion Variables
 
@@ -65,7 +68,7 @@ namespace Scv.Api.Services
             _cache = cache;
             _user = user;
             _pcssConfigService = pcssConfigService;
-            _cache.DefaultCachePolicy.DefaultCacheDurationSeconds = int.Parse(configuration.GetNonEmptyValue("Caching:FileExpiryMinutes")) * 60;
+            _cacheDurationSeconds = int.Parse(configuration.GetNonEmptyValue("Caching:FileExpiryMinutes")) * 60;
             _mapper = mapper;
 
             _lookupService = lookupService;
@@ -91,8 +94,8 @@ namespace Scv.Api.Services
                     proceeding.ToString("yyyy-MM-dd HH:mm:ss.f"), roomCode);
 
             var courtCalendarDetailsTask = _cache.GetOrAdd($"CourtCalendarDetails-{agencyId}-{roomCode}-{proceedingDateString}-{fileNumber}-{_requestAgencyIdentifierId}",
-                    CourtCalendarDetailByDay);
-            var originalCourtListTask = _cache.GetOrAddAsync($"CourtList-{agencyId}-{roomCode}-{proceedingDateString}-{fileNumber}-{_requestAgencyIdentifierId}", CourtList);
+                    CourtCalendarDetailByDay, CacheExpiresAt);
+            var originalCourtListTask = _cache.GetOrAddAsync($"CourtList-{agencyId}-{roomCode}-{proceedingDateString}-{fileNumber}-{_requestAgencyIdentifierId}", CourtList, CacheExpiresAt);
 
             //Query by courtCalendarDetails, because it returns quite a bit faster than the courtList.
             var courtCalendarDetails = await courtCalendarDetailsTask;
@@ -256,7 +259,7 @@ namespace Scv.Api.Services
             foreach (var fileId in fileIds)
             {
                 async Task<CivilFileDetailResponse> FileDetails() => await _filesClient.FilesCivilGetAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, fileId);
-                fileDetailTasks.Add(_cache.GetOrAddAsync($"CivilFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails));
+                fileDetailTasks.Add(_cache.GetOrAddAsync($"CivilFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails, CacheExpiresAt));
             }
 
             return fileDetailTasks;
@@ -273,7 +276,7 @@ namespace Scv.Api.Services
             {
                 async Task<CivilFileAppearancesResponse> Appearances() => await _filesClient.FilesCivilAppearancesAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, lookForFutureAppearances,
                     lookForPastAppearances, fileId);
-                appearanceTasks.Add(_cache.GetOrAddAsync($"CivilAppearances-{fileId}-InPast-{targetDateInPast}-{_requestAgencyIdentifierId}", Appearances));
+                appearanceTasks.Add(_cache.GetOrAddAsync($"CivilAppearances-{fileId}-InPast-{targetDateInPast}-{_requestAgencyIdentifierId}", Appearances, CacheExpiresAt));
             }
 
             return appearanceTasks;
@@ -290,7 +293,7 @@ namespace Scv.Api.Services
                 async Task<CriminalFileDetailResponse> FileDetails() =>
                     await _filesClient.FilesCriminalGetAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode,
                         fileId);
-                fileDetailTasks.Add(_cache.GetOrAddAsync($"CriminalFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails));
+                fileDetailTasks.Add(_cache.GetOrAddAsync($"CriminalFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails, CacheExpiresAt));
             }
 
             return fileDetailTasks;
@@ -308,7 +311,7 @@ namespace Scv.Api.Services
                 async Task<CriminalFileAppearancesResponse> Appearances() => await _filesClient.FilesCriminalAppearancesAsync(
                     _requestAgencyIdentifierId, _requestPartId, _applicationCode, lookForFutureAppearances,
                     lookForPastAppearances, fileId);
-                appearanceTasks.Add(_cache.GetOrAddAsync($"CriminalAppearances-{fileId}-InPast-{targetDateInPast}-{_requestAgencyIdentifierId}", Appearances));
+                appearanceTasks.Add(_cache.GetOrAddAsync($"CriminalAppearances-{fileId}-InPast-{targetDateInPast}-{_requestAgencyIdentifierId}", Appearances, CacheExpiresAt));
             }
 
             return appearanceTasks;

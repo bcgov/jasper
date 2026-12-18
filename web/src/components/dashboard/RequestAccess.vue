@@ -80,7 +80,7 @@
   import { useCommonStore } from '@/stores';
   import { useSnackbarStore } from '@/stores/SnackbarStore';
   import { getApiErrorResponse } from '@/types/ApiResponse';
-  import { useSessionInitializer } from '@/utils/utils';
+  import { hasJasperAccess, useSessionInitializer } from '@/utils/utils';
   import { computed, inject, ref } from 'vue';
   import { useRouter } from 'vue-router';
 
@@ -96,7 +96,7 @@
     const user = commonStore.userInfo;
     return (
       !user ||
-      (user.isActive && user.roles.length === 0) ||
+      (user.isActive && !hasJasperAccess(user)) ||
       (!isUserDisabled.value && !selectedEmail.value.trim())
     );
   });

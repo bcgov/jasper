@@ -44,6 +44,14 @@
         :regular-count="regularPendingDeskOrdersCount"
         :pulse-active="badgePulseActive"
       />
+      <v-tab
+        v-if="showOrderSearch"
+        data-testid="order-search-tab"
+        value="order-search"
+        to="/order-search"
+      >
+        Search Orders
+      </v-tab>
       <v-spacer></v-spacer>
       <div class="d-flex align-center">
         <JudgeSelector
@@ -150,6 +158,10 @@
       commonStore.userInfo?.permissions?.includes(
         PERMISSIONS.VIEW_ORDERS_DASHBOARD
       ) ?? false
+  );
+
+  const showOrderSearch = computed(() =>
+    commonStore.userInfo?.permissions?.includes(PERMISSIONS.SEARCH_ORDERS)
   );
 
   const canInitializeNotifications = computed(

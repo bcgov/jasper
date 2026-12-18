@@ -18,4 +18,36 @@ export class LookupService {
   getRoles(): Promise<LookupCode[]> {
     return this.httpService.get<LookupCode[]>(`${this.baseUrl}/roles`);
   }
+
+  getOrderTypes(signal?: AbortSignal): Promise<LookupCode[]> {
+    return this.httpService.get<LookupCode[]>(
+      `${this.baseUrl}/orders/types`,
+      {},
+      { signal, suppressErrorNotification: true }
+    );
+  }
+
+  getOrderPriorities(signal?: AbortSignal): Promise<LookupCode[]> {
+    return this.httpService.get<LookupCode[]>(
+      `${this.baseUrl}/orders/priorities`,
+      {},
+      { signal, suppressErrorNotification: true }
+    );
+  }
+
+  getOrderStatuses(signal?: AbortSignal): Promise<LookupCode[]> {
+    return this.httpService.get<LookupCode[]>(
+      `${this.baseUrl}/orders/statuses`,
+      {},
+      { signal, suppressErrorNotification: true }
+    );
+  }
+
+  getOrderSubmitStatuses(signal?: AbortSignal): Promise<LookupCode[]> {
+    return this.httpService.get<LookupCode[]>(
+      `${this.baseUrl}/orders/submit-statuses`,
+      {},
+      { signal, suppressErrorNotification: true }
+    );
+  }
 }

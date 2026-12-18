@@ -1,4 +1,6 @@
-﻿using System.Linq;
+﻿using System.Globalization;
+using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
@@ -9,6 +11,8 @@ using Scv.Api.Infrastructure.Validation;
 using Scv.Api.Models;
 using Scv.Api.Processors;
 using Scv.Api.Services;
+using Scv.Api.Validators.Order;
+using Scv.Core.Helpers;
 using Scv.Core.Helpers.Extensions;
 using Scv.Core.Infrastructure;
 using Scv.Db.Models;
@@ -30,6 +34,86 @@ public class OrdersController(
     private readonly IValidator<SupportingDocumentUploadRequest> _supportingDocumentUploadRequestValidator = supportingDocumentUploadRequestValidator;
     private readonly IFileUploadProcessor _fileUploadProcessor = fileUploadProcessor;
     private readonly IOrderService _orderService = orderService;
+
+    [HttpGet("search")]
+    [Authorize(AuthenticationSchemes = "SiteMinder, OpenIdConnect", Policy = nameof(ProviderAuthorizationHandler))]
+    [RequiresPermission(permissions: Permission.SEARCH_ORDERS)]
+    [ProducesResponseType(typeof(OrderSearchResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<OrderSearchResponse>> SearchOrders(
+        [FromQuery] OrderSearchRequest request,
+        [FromServices] IValidator<OrderSearchRequest> validator,
+        [FromServices] IOrderReportingService reportingService,
+        CancellationToken cancellationToken)
+    {
+        var error = await ValidateSearchRequest(request, validator, cancellationToken);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        return Ok(await reportingService.SearchAsync(request, cancellationToken));
+    }
+
+    [HttpGet("search/export")]
+    [Authorize(AuthenticationSchemes = "SiteMinder, OpenIdConnect", Policy = nameof(ProviderAuthorizationHandler))]
+    [RequiresPermission(false, Permission.SEARCH_ORDERS, Permission.EXPORT_ORDERS)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [ProducesResponseType(typeof(FileStreamResult), StatusCodes.Status200OK, "text/csv")]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> ExportOrders(
+        [FromQuery] OrderSearchRequest request,
+        [FromServices] IValidator<OrderSearchRequest> validator,
+        [FromServices] IOrderReportingService reportingService,
+        CancellationToken cancellationToken)
+    {
+        var error = await ValidateSearchRequest(request, validator, cancellationToken, isExport: true);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        var csv = await reportingService.ExportAsync(request, cancellationToken);
+        var exportDate = BcTimeZone.Today.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture);
+        return File(csv, "text/csv; charset=utf-8", $"jasper_eorders_export-{exportDate}.csv");
+    }
+
+    private async Task<BadRequestObjectResult> ValidateSearchRequest(OrderSearchRequest request,
+        IValidator<OrderSearchRequest> validator, CancellationToken cancellationToken, bool isExport = false)
+    {
+        if (ModelState.Values.Any(value => value.RawValue is string[]
+            || value.AttemptedValue is { } supplied && string.IsNullOrWhiteSpace(supplied)))
+        {
+            return BadRequest(new[] { "Each supplied search parameter must have a single value." });
+        }
+
+        // The enum binder can combine comma-separated names into a different defined value.
+        var enumParameters = new[] { nameof(request.Status), nameof(request.SubmitStatus), nameof(request.SortField) };
+        if (ModelState.Any(entry => entry.Value.AttemptedValue?.Contains(',') == true
+            && enumParameters.Contains(entry.Key[(entry.Key.LastIndexOf('.') + 1)..], System.StringComparer.OrdinalIgnoreCase)))
+        {
+            return BadRequest(new[] { "Supply a single status, submit status or sort field." });
+        }
+
+        var context = new ValidationContext<OrderSearchRequest>(request);
+        if (isExport)
+        {
+            context.RootContextData[OrderSearchRequestValidator.ExportContextKey] = true;
+        }
+
+        var validation = await validator.ValidateAsync(context, cancellationToken);
+        return validation.IsValid ? null : BadRequest(validation.Errors.Select(error => error.ErrorMessage));
+    }
+
+    [HttpGet("search/judges")]
+    [Authorize(AuthenticationSchemes = "SiteMinder, OpenIdConnect", Policy = nameof(ProviderAuthorizationHandler))]
+    [RequiresPermission(permissions: Permission.SEARCH_ORDERS)]
+    [ProducesResponseType(typeof(OrderSearchJudgesResponse), StatusCodes.Status200OK)]
+    public async Task<ActionResult<OrderSearchJudgesResponse>> GetSearchJudges(
+        [FromServices] IOrderReportingService reportingService, CancellationToken cancellationToken)
+    {
+        return Ok(await reportingService.GetSearchJudgesAsync(cancellationToken));
+    }
 
     /// <summary>
     /// Retrieves all orders assigned to the judge.

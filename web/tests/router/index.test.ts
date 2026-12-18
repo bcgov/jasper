@@ -1,3 +1,4 @@
+import { PERMISSIONS } from '@/constants/permissions';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 type RouteResult = { path: string } | boolean | undefined;
@@ -27,6 +28,7 @@ interface MockStore {
 
 describe('router/index', () => {
   const hooks: RouterHooks = {};
+  let routes: RouteLike[];
 
   let mockStore: MockStore;
   const callTrackPageView = vi.fn();
@@ -52,14 +54,17 @@ describe('router/index', () => {
 
     vi.doMock('vue-router', () => ({
       createWebHistory: vi.fn(),
-      createRouter: vi.fn(() => ({
-        beforeEach: (cb: RouterHooks['beforeEach']) => {
-          hooks.beforeEach = cb;
-        },
-        afterEach: (cb: () => void) => {
-          hooks.afterEach = cb;
-        },
-      })),
+      createRouter: vi.fn((options: { routes: RouteLike[] }) => {
+        routes = options.routes;
+        return {
+          beforeEach: (cb: RouterHooks['beforeEach']) => {
+            hooks.beforeEach = cb;
+          },
+          afterEach: (cb: () => void) => {
+            hooks.afterEach = cb;
+          },
+        };
+      }),
     }));
 
     await import('@/router/index');
@@ -174,6 +179,43 @@ describe('router/index', () => {
     );
 
     expect(result).toBe(true);
+  });
+
+  it.each([
+    { permissions: [], allowed: false },
+    { permissions: [PERMISSIONS.SEARCH_ORDERS], allowed: true },
+    { permissions: [PERMISSIONS.EXPORT_ORDERS], allowed: false },
+    {
+      permissions: [PERMISSIONS.SEARCH_ORDERS, PERMISSIONS.EXPORT_ORDERS],
+      allowed: true,
+    },
+    { permissions: [PERMISSIONS.VIEW_ORDERS_DASHBOARD], allowed: false },
+  ])(
+    'enforces the order-search route permission for $permissions',
+    async ({ permissions, allowed }) => {
+      mockStore.userInfo.permissions = permissions;
+      await loadRouter();
+      const route = routes.find(({ path }) => path === '/order-search');
+
+      expect(route?.meta?.requiredPermission).toBe(PERMISSIONS.SEARCH_ORDERS);
+      expect(await hooks.beforeEach?.(route!, {})).toEqual(
+        allowed ? true : { path: '/court-list' }
+      );
+    }
+  );
+
+  it('applies existing account eligibility before reporting permissions', async () => {
+    mockStore.userInfo.permissions = [
+      PERMISSIONS.SEARCH_ORDERS,
+      PERMISSIONS.EXPORT_ORDERS,
+    ];
+    mockStore.userInfo.judgeId = 0;
+    await loadRouter();
+    const route = routes.find(({ path }) => path === '/order-search')!;
+
+    expect(await hooks.beforeEach?.(route, {})).toEqual({
+      path: '/request-access',
+    });
   });
 
   it('allows navigation when store is already initialized', async () => {

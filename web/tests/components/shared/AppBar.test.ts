@@ -269,6 +269,86 @@ describe('AppBar.vue', () => {
     });
   });
 
+  describe('Search Orders tab', () => {
+    it.each([
+      { additionalPermissions: [], visible: false },
+      { additionalPermissions: [PERMISSIONS.EXPORT_ORDERS], visible: false },
+      { additionalPermissions: [PERMISSIONS.SEARCH_ORDERS], visible: true },
+    ])(
+      'checks search permission alongside dashboard access ($additionalPermissions)',
+      ({ additionalPermissions, visible }) => {
+        useCommonStore().userInfo = generateUserInfo({
+          permissions: [
+            PERMISSIONS.VIEW_ORDERS_DASHBOARD,
+            ...additionalPermissions,
+          ],
+        });
+        const wrapper = createWrapper();
+
+        expect(wrapper.find('[data-testid="order-search-tab"]').exists()).toBe(
+          visible
+        );
+        expect(wrapper.find('[data-testid="orders-tab"]').exists()).toBe(true);
+        expect(wrapper.find('[data-testid="desk-orders-tab"]').exists()).toBe(
+          true
+        );
+        wrapper.unmount();
+      }
+    );
+
+    it('shows search without initializing the orders dashboard', async () => {
+      const commonStore = useCommonStore();
+      commonStore.userInfo = generateUserInfo({
+        permissions: [PERMISSIONS.SEARCH_ORDERS],
+      });
+      commonStore.isInitialized = true;
+      const initialize = vi.spyOn(useOrdersStore(), 'initialize');
+      const wrapper = createWrapper();
+      await flushPromises();
+
+      expect(wrapper.find('[data-testid="order-search-tab"]').exists()).toBe(
+        true
+      );
+      expect(wrapper.find('[data-testid="orders-tab"]').exists()).toBe(false);
+      expect(wrapper.find('[data-testid="desk-orders-tab"]').exists()).toBe(
+        false
+      );
+      expect(initialize).not.toHaveBeenCalled();
+      expect(mockOrderService.getOrders).not.toHaveBeenCalled();
+      wrapper.unmount();
+    });
+
+    it('places Search Orders immediately after Applications', () => {
+      useCommonStore().userInfo = generateUserInfo({
+        permissions: [PERMISSIONS.SEARCH_ORDERS, PERMISSIONS.VIEW_ORDERS_DASHBOARD],
+      });
+      const wrapper = createWrapper();
+      const applications = wrapper.get('[data-testid="desk-orders-tab"]');
+      const search = wrapper.get('[data-testid="order-search-tab"]');
+
+      expect(applications.element.nextElementSibling).toBe(search.element);
+      wrapper.unmount();
+    });
+
+    it('hides the judge selector when Search Orders is selected', async () => {
+      useCommonStore().userInfo = generateUserInfo({
+        permissions: [PERMISSIONS.SEARCH_ORDERS, PERMISSIONS.VIEW_ORDERS_DASHBOARD],
+      });
+      mockJudgeService.getJudges.mockResolvedValue([generateJudge()]);
+      const wrapper = createWrapper();
+      await flushPromises();
+
+      (wrapper.vm as any).selectedTab = 'orders';
+      await wrapper.vm.$nextTick();
+      expect(wrapper.find('[data-testid="judge-selector"]').exists()).toBe(true);
+
+      (wrapper.vm as any).selectedTab = 'order-search';
+      await wrapper.vm.$nextTick();
+      expect(wrapper.find('[data-testid="judge-selector"]').exists()).toBe(false);
+      wrapper.unmount();
+    });
+  });
+
   describe('profile button', () => {
     it('should render profile button with user name', async () => {
       const commonStore = useCommonStore();

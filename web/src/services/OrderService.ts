@@ -1,4 +1,10 @@
 import { Order, OrderReview } from '@/types';
+import type {
+  OrderSearchCriteria,
+  OrderSearchJudgesResponse,
+  OrderSearchPageOptions,
+  OrderSearchResponse,
+} from '@/types/OrderSearch';
 import { IHttpService } from './HttpService';
 import { ServiceBase } from './ServiceBase';
 
@@ -26,6 +32,66 @@ export class OrderService extends ServiceBase {
   getOrder(orderId: string, judgeId: number | null): Promise<Order> {
     return this.httpService.get<Order>(
       `api/orders/${orderId}?judgeId=${judgeId ?? ''}`
+    );
+  }
+
+  searchOrders(
+    criteria: OrderSearchCriteria,
+    options: OrderSearchPageOptions,
+    signal?: AbortSignal
+  ): Promise<OrderSearchResponse> {
+    return this.httpService.get<OrderSearchResponse>(
+      `${this.baseUrl}/search`,
+      {
+        ...this.searchParameters(criteria),
+        page: options.page,
+        pageSize: options.pageSize,
+        sortField: options.sortField,
+        descending: options.descending,
+      },
+      { signal, suppressErrorNotification: true }
+    );
+  }
+
+  getOrderSearchJudges(
+    signal?: AbortSignal
+  ): Promise<OrderSearchJudgesResponse> {
+    return this.httpService.get<OrderSearchJudgesResponse>(
+      `${this.baseUrl}/search/judges`,
+      {},
+      { signal, suppressErrorNotification: true }
+    );
+  }
+
+  exportOrders(
+    criteria: OrderSearchCriteria,
+    signal?: AbortSignal
+  ): Promise<Blob> {
+    return this.httpService.get<Blob>(
+      `${this.baseUrl}/search/export`,
+      this.searchParameters(criteria),
+      { signal, responseType: 'blob', suppressErrorNotification: true }
+    );
+  }
+
+  private searchParameters(criteria: OrderSearchCriteria) {
+    const params = {
+      orderId: criteria.orderId?.trim(),
+      packageNumber: criteria.packageNumber,
+      judgeId: criteria.judgeId,
+      orderTypeCode: criteria.orderTypeCode,
+      priorityCode: criteria.priorityCode,
+      status: criteria.status,
+      submitStatus: criteria.submitStatus,
+      signed: criteria.signed,
+      receivedFrom: criteria.receivedFrom?.trim(),
+      receivedTo: criteria.receivedTo?.trim(),
+    };
+
+    return Object.fromEntries(
+      Object.entries(params).filter(
+        ([, value]) => value != null && value !== ''
+      )
     );
   }
 }

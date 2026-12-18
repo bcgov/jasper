@@ -32,7 +32,7 @@
     "@vue/devtools-api": "^8.2.1",
     "axios": "^1.21.1",
     "base64url": "^3.0.1",
-    "bootstrap": "^4.3.1",
+    "bootstrap": "^5.3.9",
     "intersection-observer": "^0.12.2",
     "luxon": "^3.7.2",
     "pinia": "^4.0.2",

@@ -34,12 +34,8 @@ public sealed class OrderQueryRepository(JasperDbContext context) : IOrderQueryR
     public async Task<OrderSearchRecord?> GetByIdAsync(string id, CancellationToken cancellationToken = default)
     {
         var match = context.Orders.AsNoTracking().Where(order => order.Id == id).Take(1);
-        await foreach (var record in ReadRecordsAsync(match, cancellationToken, includeReassignmentCount: true))
-        {
-            return record;
-        }
-
-        return null;
+        return await ReadRecordsAsync(match, cancellationToken, includeReassignmentCount: true)
+            .FirstOrDefaultAsync(cancellationToken);
     }
 
     public async Task<OrderSearchPage> SearchAsync(OrderSearchCriteria criteria, int offset, int pageSize,
@@ -79,7 +75,6 @@ public sealed class OrderQueryRepository(JasperDbContext context) : IOrderQueryR
                 order.Id
             });
 
-        // Rows for a judge are contiguous, with the newest candidate name first.
         var judges = new List<AssignedJudgeOption>();
         cancellationToken.ThrowIfCancellationRequested();
         await foreach (var row in rows.AsAsyncEnumerable().WithCancellation(cancellationToken))
@@ -91,6 +86,10 @@ public sealed class OrderQueryRepository(JasperDbContext context) : IOrderQueryR
             }
 
             var name = string.IsNullOrWhiteSpace(row.SentToName) ? null : row.SentToName;
+            // Rows are grouped by JudgeId and sorted newest first (Ent_Dtm, then
+            // Id descending), so only the last added judge needs checking.
+            // If newer rows have no usable name, keep the first non-blank name
+            // from an older row as a fallback when PCSS cannot resolve the judge.
             if (judges.Count == 0 || judges[^1].JudgeId != judgeId)
             {
                 judges.Add(new AssignedJudgeOption(judgeId, name));

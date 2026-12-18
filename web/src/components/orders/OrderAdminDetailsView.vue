@@ -11,9 +11,9 @@
       <a href="#" class="close-tab" @click.prevent="closeTab">Close tab</a>. If
       this tab stays open, close it manually.
     </v-alert>
-    <p v-if="state.status === 'loading'" role="status">
+    <output v-if="state.status === 'loading'" class="d-block">
       Loading order details.
-    </p>
+    </output>
     <v-alert v-else-if="state.status === 'not-found'" type="info">
       Order not found.
     </v-alert>
@@ -360,12 +360,17 @@
     submitStatuses: [] as LookupCode[],
   });
 
+  function formatSigned(value: OrderAdminDetailsResponse['signed']) {
+    if (value == null) return null;
+
+    return value ? 'Yes' : 'No';
+  }
+
   const fields = computed(() => {
     if (state.value?.status !== 'loaded' && state.value?.status !== 'deleted')
       return [];
     const order = state.value.details;
     const { types, priorities, statuses, submitStatuses } = lookups.value;
-    const signed = order.signed == null ? null : order.signed ? 'Yes' : 'No';
     return [
       { label: 'ID', value: order.orderId },
       { label: 'Package ID', value: order.packageNumber },
@@ -379,7 +384,7 @@
         label: 'Submit Status',
         value: orderReportingLabel(submitStatuses, order.submitStatus),
       },
-      { label: 'Signed', value: signed },
+      { label: 'Signed', value: formatSigned(order.signed) },
       {
         label: 'Received Date/Time',
         value: formatOrderReportingDateTime(order.receivedUtc),

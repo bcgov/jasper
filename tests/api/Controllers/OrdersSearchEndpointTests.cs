@@ -557,6 +557,7 @@ public sealed class OrdersSearchEndpointTests
     [InlineData("invalid", ReassignmentBody)]
     [InlineData("", ReassignmentBody)]
     [InlineData(OrderId, """{"judgeId":0}""")]
+    [InlineData(OrderId, "{}")]
     public async Task ReassignmentRejectsMalformedRequestsBeforeCallingTheService(string id, string body)
     {
         await using var api = new OrdersEndpoint();

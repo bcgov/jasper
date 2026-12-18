@@ -487,7 +487,7 @@ describe('OrderAdminDetailsView', () => {
       orderId,
       expect.any(AbortSignal)
     );
-    expect(wrapper.get('[role="status"]').text()).toBe('Loading order details.');
+    expect(wrapper.get('output').text()).toBe('Loading order details.');
     expect(wrapper.find('dl').exists()).toBe(false);
     request.resolve(details);
     await flushPromises();
@@ -527,6 +527,14 @@ describe('OrderAdminDetailsView', () => {
     expect(id).toBe(orderId);
     expect(packageId).toBe('0');
     expect(Object.values(missing)).toEqual(Array(12).fill(''));
+  });
+
+  it('displays a blank Signed field when signed is null', async () => {
+    getOrderAdminDetails.mockResolvedValue({ ...details, signed: null });
+    const { wrapper } = mountDetails();
+    await flushPromises();
+
+    expect(displayedFields(wrapper).Signed).toBe('');
   });
 
   it('displays raw and historical values when code lookups fail', async () => {
@@ -613,7 +621,7 @@ describe('OrderAdminDetailsView', () => {
 
     await wrapper.setProps({ orderId: nextId });
     expect(wrapper.find('dl').exists()).toBe(false);
-    expect(wrapper.get('[role="status"]').text()).toBe('Loading order details.');
+    expect(wrapper.get('output').text()).toBe('Loading order details.');
     const signal = getOrderAdminDetails.mock.calls[1][1];
     wrapper.unmount();
 

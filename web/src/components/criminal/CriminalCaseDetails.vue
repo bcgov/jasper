@@ -14,7 +14,7 @@
         />
       </v-col>
     </v-row>
-    <v-container>
+    <v-container v-if="errorCode !== 403">
       <v-skeleton-loader class="my-0" :loading="loading || !isMounted">
         <v-row style="display: flex; flex-wrap: nowrap">
           <v-col cols="3" style="overflow-y: auto">
@@ -61,7 +61,9 @@
     useCommonStore,
     useCourtFileSearchStore,
     useCriminalFileStore,
+    useSnackbarStore,
   } from '@/stores';
+  import { getApiErrorResponse } from '@/types/ApiResponse';
   import {
     AdjudicatorRestrictionsInfoType,
     ArchiveInfoType,
@@ -70,6 +72,7 @@
   import {
     bansInfoType,
     chargesInfoType,
+    criminalFileInformationType,
     participantListInfoType,
     ropRequestsInfoType,
   } from '@/types/criminal';
@@ -130,6 +133,7 @@
       const commonStore = useCommonStore();
       const courtFileSearchStore = useCourtFileSearchStore();
       const criminalFileStore = useCriminalFileStore();
+      const snackbarStore = useSnackbarStore();
       const route = useRoute();
       //      const router = useRouter();
       const filesService = inject<FilesService>('filesService');
@@ -527,8 +531,19 @@
           return details.value;
         } catch (err: any) {
           if (isCurrentLoad(loadId)) {
-            errorCode.value = err?.status ?? 500;
-            errorText.value = err?.statusText ?? 'An error has occurred.';
+            const response = getApiErrorResponse(err);
+            if (response?.status === 403 || err?.status === 403) {
+              errorCode.value = 403;
+              errorText.value = response?.statusText ?? err?.statusText ?? '';
+              details.value = {} as criminalFileDetailsType;
+              summaryDetails.value = {} as criminalFileDetailsType;
+              criminalFileStore.updateCriminalFile({
+                fileNumber: fileNumber.value,
+              } as criminalFileInformationType);
+            } else {
+              errorCode.value = err?.status ?? 500;
+              errorText.value = err?.statusText ?? 'An error has occurred.';
+            }
             console.log(err);
           }
 
@@ -539,6 +554,16 @@
             loading.value = false;
             isMounted.value = true;
           }
+        }
+      };
+
+      const showSectionDenial = (err: unknown, section: string) => {
+        if (getApiErrorResponse(err)?.status === 403) {
+          snackbarStore.showSnackbar(
+            `You are not authorized to access these ${section}.`,
+            'error',
+            'Access denied'
+          );
         }
       };
 
@@ -560,6 +585,7 @@
         } catch (err) {
           if (isCurrentLoad(loadId)) {
             console.error('Error loading criminal appearances:', err);
+            showSectionDenial(err, 'appearances');
           }
         } finally {
           if (isCurrentLoad(loadId)) {
@@ -586,6 +612,7 @@
         } catch (err) {
           if (isCurrentLoad(loadId)) {
             console.error('Error loading criminal participants:', err);
+            showSectionDenial(err, 'participants');
           }
         } finally {
           if (isCurrentLoad(loadId)) {
@@ -614,6 +641,7 @@
         } catch (err) {
           if (isCurrentLoad(loadId)) {
             console.error('Error loading criminal hearing restrictions:', err);
+            showSectionDenial(err, 'hearing restrictions');
           }
         } finally {
           if (isCurrentLoad(loadId)) {
@@ -630,6 +658,9 @@
             .getTranscripts(undefined, justinNo)
             .catch((error) => {
               console.error('Error loading transcripts:', error);
+              if (isCurrentLoad(loadId)) {
+                showSectionDenial(error, 'transcripts');
+              }
               return [];
             });
 

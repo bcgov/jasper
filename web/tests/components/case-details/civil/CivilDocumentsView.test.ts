@@ -1,12 +1,13 @@
 import shared from '@/components/shared';
 import { BinderService } from '@/services';
 import { useCommonStore } from '@/stores';
+import { CustomAPIError } from '@/types/ApiResponse';
 import { DocumentRequestType } from '@/types/shared';
 import {
   SCHEDULED_CATEGORY_FILTER,
   UNCATEGORIZED_CATEGORY_FILTER,
 } from '@/utils/categoryFilterUtils';
-import { shallowMount } from '@vue/test-utils';
+import { flushPromises, shallowMount } from '@vue/test-utils';
 import CivilDocumentsView from 'CMP/case-details/civil/CivilDocumentsView.vue';
 import { beforeEach, describe, expect, it, Mock, vi } from 'vitest';
 import { nextTick } from 'vue';
@@ -26,6 +27,7 @@ vi.mock('@/stores', () => ({
     roles: [{}],
     setRoles: vi.fn(() => ({})),
   })),
+  useSnackbarStore: vi.fn(() => ({ showSnackbar: vi.fn() })),
 }));
 
 const mockBinderService = {
@@ -312,6 +314,23 @@ describe('CivilDocumentsView.vue', () => {
       expect(wrapper.vm.currentBinder.documents).toHaveLength(2);
       expect(wrapper.vm.currentBinder.documents[0].order).toBe(0);
       expect(wrapper.vm.currentBinder.documents[1].order).toBe(1);
+    });
+
+    it('restores saved documents locally when a binder update is denied', async () => {
+      await flushPromises();
+      wrapper.vm.currentBinder = { id: 'binder-1', labels: {}, documents: [] };
+      await wrapper.vm.addDocumentToBinder(mockDocuments[0]);
+      const lookups = vi.mocked(mockBinderService.getBinders).mock.calls.length;
+      vi.mocked(mockBinderService.updateBinder).mockRejectedValueOnce(
+        new CustomAPIError('Forbidden', {
+          isAxiosError: true, response: { status: 403 },
+        })
+      );
+
+      await wrapper.vm.addDocumentToBinder(mockDocuments[4]);
+
+      expect(wrapper.vm.currentBinder.documents.map((item) => item.documentId)).toEqual(['1']);
+      expect(mockBinderService.getBinders).toHaveBeenCalledTimes(lookups);
     });
   });
 

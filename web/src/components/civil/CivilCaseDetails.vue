@@ -9,7 +9,10 @@
         />
       </v-col>
     </v-row>
-    <v-container>
+    <v-card v-if="errorCode === 403" style="min-height: 40px">
+      <span>You are not authorized to access this page.</span>
+    </v-card>
+    <v-container v-else>
       <v-skeleton-loader
         class="my-0"
         type="table"
@@ -66,8 +69,11 @@
     useCivilFileStore,
     useCommonStore,
     useCourtFileSearchStore,
+    useSnackbarStore,
   } from '@/stores';
+  import { getApiErrorResponse } from '@/types/ApiResponse';
   import {
+    civilFileInformationType,
     csrRequestsInfoType,
     documentsInfoType,
     partiesInfoType,
@@ -112,6 +118,7 @@
       const civilFileStore = useCivilFileStore();
       const commonStore = useCommonStore();
       const courtFileSearchStore = useCourtFileSearchStore();
+      const snackbarStore = useSnackbarStore();
       const httpService = inject<HttpService>('httpService');
       const darsService = inject<DarsService>('darsService');
 
@@ -142,6 +149,8 @@
       const loading = ref(false);
       const fileNumber = ref('');
       const fileId = ref('');
+      let activeLoadId = 0;
+      let deniedLoadId = 0;
       const transcripts = ref<TranscriptDocument[]>([]);
       const selectedFiles = computed(() => courtFileSearchStore.selectedFiles);
 
@@ -188,6 +197,7 @@
       };
 
       const getFileDetails = () => {
+        const loadId = ++activeLoadId;
         errorCode.value = 0;
         httpService
           .get<civilFileDetailsType>(
@@ -196,8 +206,27 @@
           .then(
             (Response) => Response,
             (err) => {
-              errorCode.value = err.status;
-              errorText.value = err.statusText;
+              const response = getApiErrorResponse(err);
+              if (response?.status === 403 || err.status === 403) {
+                if (loadId !== activeLoadId) return false as const;
+                deniedLoadId = loadId;
+                errorCode.value = 403;
+                errorText.value = response?.statusText ?? err.statusText;
+                civilFileStore.updateCivilFile({
+                  fileNumber: civilFileStore.civilFileInformation.fileNumber,
+                } as civilFileInformationType);
+                civilFileStore.updateHasNonParty(false);
+                details.value = {} as civilFileDetailsType;
+                fileId.value = '';
+                transcripts.value = [];
+                isDataReady.value = false;
+                showSealedWarning.value = false;
+                loading.value = false;
+                isMounted.value = true;
+              } else if (loadId > deniedLoadId) {
+                errorCode.value = err.status;
+                errorText.value = err.statusText;
+              }
               // $bvToast.toast(`Error - ${err.url} - ${err.status} - ${err.statusText}`, {
               //   title: "An error has occured.",
               //   variant: "danger",
@@ -207,6 +236,7 @@
             }
           )
           .then((data) => {
+            if (data === false || loadId <= deniedLoadId) return;
             if (data) {
               civilFileStore.civilFileInformation.detailsData = data;
               partiesJson.value = data.party;
@@ -221,7 +251,7 @@
               ExtractCaseInfo();
 
               // Load transcripts from DARS API
-              loadTranscripts(data.physicalFileId);
+              void loadTranscripts(data.physicalFileId, loadId);
 
               if (
                 adjudicatorRestrictionsInfo.value.length > 0 ||
@@ -648,10 +678,14 @@
         }
       };
 
-      const loadTranscripts = async (physicalFileId: string) => {
+      const loadTranscripts = async (
+        physicalFileId: string,
+        loadId: number
+      ) => {
         try {
           const transcriptsData =
             await darsService.getTranscripts(physicalFileId);
+          if (loadId <= deniedLoadId) return;
           transcripts.value = transcriptsData;
 
           for (const transcript of transcriptsData) {
@@ -737,6 +771,19 @@
             details.value.document.push(civilDoc);
           }
         } catch (error: any) {
+          if (
+            getApiErrorResponse(error)?.status === 403 ||
+            error?.status === 403
+          ) {
+            if (loadId > deniedLoadId && loadId === activeLoadId) {
+              snackbarStore.showSnackbar(
+                'You are not authorized to access these transcripts.',
+                'error',
+                'Access denied'
+              );
+            }
+            return;
+          }
           // Log warning for 404 errors (no transcripts found) but don't display error to user
           if (error?.status === 404 || error?.response?.status === 404) {
             console.warn(`No transcripts found for file ${physicalFileId}`);

@@ -101,9 +101,9 @@
   import shared from '@/components/shared';
   import ActionBar from '@/components/shared/table/ActionBar.vue';
   import { BinderService } from '@/services';
-  import { useCommonStore } from '@/stores';
+  import { useCommonStore, useSnackbarStore } from '@/stores';
   import { Binder, BinderDocument } from '@/types';
-  import { ApiResponse } from '@/types/ApiResponse';
+  import { ApiResponse, getApiErrorResponse } from '@/types/ApiResponse';
   import { civilDocumentType } from '@/types/civil/jsonTypes';
   import { LookupCode } from '@/types/common';
   import {
@@ -144,6 +144,7 @@
 
   const binderService = inject<BinderService>('binderService');
   const commonStore = useCommonStore();
+  const snackbarStore = useSnackbarStore();
 
   if (!binderService) {
     throw new Error('Service is undefined.');
@@ -182,6 +183,7 @@
   const rolesLoading = ref(false);
   const roles = ref<LookupCode[]>();
   const currentBinder = ref<Binder>();
+  let savedBinderDocuments: BinderDocument[] = [];
   const courtClassCdStyle = getCourtClassStyle(props.courtClassCd);
   const isAllSelected = computed<boolean>(() =>
     isAllOptionsSelected(
@@ -487,6 +489,7 @@
       // Get binders associated to the current user. In Phase 1, we are supporting 1 binder per case per user.
       getBindersResp = await binderService.getBinders(labels);
     } catch (error) {
+      showBinderDenial(error);
       console.error(`Error occured while retrieving user's binders: ${error}`);
     } finally {
       currentBinder.value =
@@ -495,7 +498,20 @@
         getBindersResp.payload.length > 0
           ? getBindersResp.payload[0]
           : ({ id: null, labels, documents: [] } as Binder);
+      savedBinderDocuments = currentBinder.value.documents.map((document) => ({
+        ...document,
+      }));
     }
+  };
+
+  const showBinderDenial = (error: unknown) => {
+    if (getApiErrorResponse(error)?.status !== 403) return false;
+    snackbarStore.showSnackbar(
+      'You are not authorized to access this judicial binder.',
+      'error',
+      'Access denied'
+    );
+    return true;
   };
 
   const addDocumentToBinder = async (document: civilDocumentType) => {
@@ -541,6 +557,7 @@
     isBinderLoading.value = true;
     await binderService.deleteBinder(currentBinder.value.id);
     currentBinder.value = { id: null, labels, documents: [] } as Binder;
+    savedBinderDocuments = [];
     isBinderLoading.value = false;
   };
 
@@ -556,11 +573,23 @@
         savedBinderResult = await binderService.addBinder(currentBinder.value!);
       }
     } catch (error) {
+      if (showBinderDenial(error) && currentBinder.value) {
+        currentBinder.value.documents = savedBinderDocuments.map(
+          (document) => ({
+            ...document,
+          })
+        );
+      }
       console.error(error);
     } finally {
       isBinderLoading.value = false;
       if (savedBinderResult && savedBinderResult.succeeded) {
         currentBinder.value = savedBinderResult.payload;
+        savedBinderDocuments = currentBinder.value.documents.map(
+          (document) => ({
+            ...document,
+          })
+        );
       } else {
         console.error('Something went wrong when saving the binder.');
       }

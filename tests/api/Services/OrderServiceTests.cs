@@ -27,7 +27,9 @@ using Scv.Api.Documents;
 using Scv.Api.Documents.Extractors;
 using Scv.Api.Infrastructure.Mappings;
 using Scv.Api.Services;
+using Scv.Api.Services.Files;
 using Scv.Api.SignalR.Notifications;
+using Scv.Core.Exceptions;
 using Scv.Db.Models;
 using Scv.Db.Repositories;
 using Scv.Models;
@@ -615,19 +617,59 @@ public class OrderServiceTests : ServiceTestBase
         Assert.Equal(existingOrderId, result.Payload.Id);
     }
 
-    [Fact]
-    public async Task ProcessOrderRequestAsync_ReturnsFailure_WhenExceptionThrown()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProcessOrderRequestAsync_ReturnsFailure_WhenUnrelatedExceptionThrown(bool authorizationFailure)
     {
         var orderRequestDto = CreateValidOrderRequestDto();
+        var failure = authorizationFailure ? new NotAuthorizedException("Unrelated authorization failure") : new Exception("Database error");
 
         _mockOrderRepo
             .Setup(r => r.FindAsync(It.IsAny<Expression<Func<Order, bool>>>()))
-            .ThrowsAsync(new Exception("Database error"));
+            .ThrowsAsync(failure);
 
         var result = await _orderService.ProcessOrderRequestAsync(orderRequestDto);
 
         Assert.False(result.Succeeded);
         Assert.Contains("Something went wrong when upserting the Order", result.Errors);
+        _mockOrderRepo.Verify(r => r.AddAsync(It.IsAny<Order>()), Times.Never);
+        _mockOrderRepo.Verify(r => r.UpdateAsync(It.IsAny<Order>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ProcessOrderRequestAsync_PropagatesCourtFileDenial_AndDoesNotPersist_WhenFileIsProhibited()
+    {
+        var orderRequestDto = CreateValidOrderRequestDto();
+
+        _mockOrderRepo
+            .Setup(r => r.FindAsync(It.IsAny<Expression<Func<Order, bool>>>()))
+            .ReturnsAsync([]);
+
+        _mockFileServicesClient
+            .Setup(c => c.FilesCriminalGetAsync(
+                _requestAgencyIdentifierId,
+                _requestPartId,
+                _applicationCode,
+                orderRequestDto.PhysicalFileId.ToString()))
+            .ReturnsAsync(new CriminalFileDetailResponse { CourtLevelCd = CriminalFileDetailResponseCourtLevelCd.S });
+
+        _mockFileServicesClient
+            .Setup(c => c.FilesCivilGetAsync(
+                _requestAgencyIdentifierId,
+                _requestPartId,
+                _applicationCode,
+                orderRequestDto.PhysicalFileId.ToString()))
+            .ReturnsAsync(new CivilFileDetailResponse { CourtLevelCd = CivilFileDetailResponseCourtLevelCd.S });
+
+        await Assert.ThrowsAsync<CourtFileDeniedException>(
+            () => _orderService.ProcessOrderRequestAsync(orderRequestDto));
+
+        _mockOrderRepo.Verify(r => r.AddAsync(It.IsAny<Order>()), Times.Never);
+        _mockOrderRepo.Verify(r => r.UpdateAsync(It.IsAny<Order>()), Times.Never);
+        _mockBackgroundJobClient.Verify(
+            c => c.Create(It.IsAny<Hangfire.Common.Job>(), It.IsAny<Hangfire.States.IState>()),
+            Times.Never);
     }
 
     [Theory]

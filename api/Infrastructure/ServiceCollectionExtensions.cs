@@ -108,11 +108,15 @@ namespace Scv.Api.Infrastructure
             services.AddScoped<IPdfMergePreparationStrategyResolver, PdfMergePreparationStrategyResolver>();
             services.AddScoped<IPdfMergePreparationStrategy, TransitoryDocumentPdfMergePreparationStrategy>();
             services.AddScoped<IPdfMergePreparationStrategy, DefaultPdfMergePreparationStrategy>();
-            services.AddScoped<IDocumentStrategy, FileStrategy>();
+            // Resolve the file service only when a file or court report strategy runs.
+            services.AddScoped<IDocumentStrategy>(provider => new FileStrategy(() => provider.GetRequiredService<FilesService>()));
             services.AddScoped<IDocumentStrategy, ROPStrategy>();
             services.AddScoped<IDocumentStrategy, ReportStrategy>();
-            services.AddScoped<IDocumentStrategy, CourtSummaryReportStrategy>();
-            services.AddScoped<IDocumentStrategy, TranscriptStrategy>();
+            services.AddScoped<IDocumentStrategy>(provider => new CourtSummaryReportStrategy(() => provider.GetRequiredService<FilesService>()));
+            services.AddScoped<IDocumentStrategy>(provider => new TranscriptStrategy(
+                provider.GetRequiredService<TranscriptsServices.TranscriptsServicesClient>(),
+                provider.GetRequiredService<ILogger<TranscriptStrategy>>(),
+                () => provider.GetRequiredService<DarsService>()));
             services.AddScoped<IDocumentStrategy, TransitoryDocumentStrategy>();
             services.AddScoped<IDocumentStrategy, OrderDocumentStrategy>();
 

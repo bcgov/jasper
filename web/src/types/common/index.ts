@@ -148,6 +148,7 @@ export enum DivisionEnum {
 export enum CourtLevelEnum {
   P = 'P', // Provincial court
   S = 'S', // Supreme court
+  A = 'A', // Court of Appeal
 }
 
 // Can't seem to import this type from Vuetify yet, so defining it here until they're made available

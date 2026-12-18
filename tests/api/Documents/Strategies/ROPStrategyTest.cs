@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Security.Claims;
 using System.Text;
 using System.Threading.Tasks;
@@ -9,6 +8,7 @@ using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Configuration;
 using Moq;
 using Scv.Api.Documents.Strategies;
+using Scv.Api.Services.Files;
 using Scv.Core.Helpers;
 using Scv.Models.Document;
 using tests.api.Services;
@@ -45,16 +45,10 @@ public class ROPStrategyTest : ServiceTestBase
         _mockConfiguration = new Mock<IConfiguration>();
         var mockSection = Mock.Of<IConfigurationSection>(s => s.Value == "TESTAPP");
         _mockConfiguration.Setup(c => c.GetSection("Request:ApplicationCd")).Returns(mockSection);
-        var fakeStream = new MemoryStream(fakeContentBytes);
-        var documentResponse = new DocumentResponse
-        {
-            Stream = fakeStream
-        };
-
         _mockFileServicesClient.Setup(c => c.FilesRecordOfProceedingsAsync(
-            It.IsAny<string>(),
-            It.IsAny<string>(),
-            It.IsAny<string>(),
+            "TESTAGENCY",
+            "TESTPART",
+            "TESTAPP",
             It.IsAny<string>(),
             It.IsAny<string>(),
             It.IsAny<CourtLevelCd>(),
@@ -66,8 +60,12 @@ public class ROPStrategyTest : ServiceTestBase
             }));
     }
 
-    [Fact]
-    public async Task Invoke_ReturnsMemoryStreamWithDocumentContent()
+    [Theory]
+    [InlineData(CourtLevelCd.P, CourtClassCd.A)]
+    [InlineData(CourtLevelCd.P, CourtClassCd.T)]
+    [InlineData(CourtLevelCd.P, CourtClassCd.Y)]
+    [InlineData(CourtLevelCd.A, CourtClassCd.Y)]
+    public async Task Invoke_ReturnsMemoryStreamWithDocumentContent(CourtLevelCd courtLevel, CourtClassCd courtClass)
     {
         var fakeDocumentId = "test-document-id";
         var encodedDocumentId = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(fakeDocumentId));
@@ -78,16 +76,32 @@ public class ROPStrategyTest : ServiceTestBase
             DocumentId = encodedDocumentId,
             FileId = fakeFileId,
             CorrelationId = fakeCorrelationId,
-            CourtLevelCd = "P",
-            CourtClassCd = "Y"
+            PartId = "part-1",
+            ProfSeqNo = "2",
+            CourtLevelCd = courtLevel.ToString(),
+            CourtClassCd = courtClass.ToString()
         };
         var strategy = new ROPStrategy(_mockFileServicesClient.Object, _mockUser, _mockConfiguration.Object);
-        var resultStream = await strategy.Invoke(documentRequest);
+        using var resultStream = await strategy.Invoke(documentRequest);
 
         Assert.NotNull(resultStream);
         resultStream.Position = 0;
         var resultBytes = resultStream.ToArray();
         Assert.Equal(fakeContentBytes, resultBytes);
+        _mockFileServicesClient.Verify(c => c.FilesRecordOfProceedingsAsync(
+            "TESTAGENCY", "TESTPART", "TESTAPP", "part-1", "2", courtLevel, courtClass), Times.Once);
+    }
+
+    [Fact]
+    public async Task Invoke_SupremeReport_DeniesBeforeRetrieval()
+    {
+        var strategy = new ROPStrategy(_mockFileServicesClient.Object, _mockUser, _mockConfiguration.Object);
+        var request = new PdfDocumentRequestDetails { CourtLevelCd = "s", CourtClassCd = "Y" };
+
+        await Assert.ThrowsAsync<CourtFileDeniedException>(() => strategy.Invoke(request));
+        _mockFileServicesClient.Verify(c => c.FilesRecordOfProceedingsAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<CourtLevelCd>(), It.IsAny<CourtClassCd>()), Times.Never);
     }
 
     [Fact]

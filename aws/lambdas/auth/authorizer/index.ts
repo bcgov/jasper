@@ -15,22 +15,15 @@ export const handler = async (
   event: APIGatewayRequestAuthorizerEvent,
   context: Context
 ): Promise<APIGatewayAuthorizerResult> => {
-  console.log(`Event: ${JSON.stringify(event, null, 2)}`);
-  console.log(`Context: ${JSON.stringify(context, null, 2)}`);
-
   const logger = new Logger({
     serviceName: "auth.authorizer",
   });
+  const requestId = context.awsRequestId;
+
+  logger.info("Authorizer request received", { requestId });
 
   try {
-    if (!event.headers) {
-      logger.error("headers is missing.");
-      throw new Error("Error: invalid token");
-    }
-
-    // x-verify-origin should be set by the caller
-    if (!(X_ORIGIN_VERIFY_HEADER in event.headers)) {
-      logger.error(`${X_ORIGIN_VERIFY_HEADER} not found in headers.`);
+    if (!event.headers || !(X_ORIGIN_VERIFY_HEADER in event.headers)) {
       throw new Error("Error: invalid token");
     }
 
@@ -41,31 +34,27 @@ export const handler = async (
       process.env.VERIFY_SECRET_NAME!
     );
 
-    let verifyTokenfromSecretManager = "";
-    if (secretStringJson) {
-      verifyTokenfromSecretManager = JSON.parse(secretStringJson).verifyKey;
-      logger.info(
-        "Authorization token from secret manager",
-        verifyTokenfromSecretManager
-      );
-    } else {
-      logger.error("Secret not found in secret manager");
+    if (!secretStringJson) {
       throw new Error("Error: invalid token");
     }
+    const verifyTokenfromSecretManager = JSON.parse(secretStringJson).verifyKey;
 
     if (verifyToken !== verifyTokenfromSecretManager) {
-      logger.error("Authorization token not valid");
       throw new Error("Error: invalid token");
     }
 
     const policy = generatePolicy("Allow", event.methodArn);
-
-    logger.info("Authorized");
-    logger.info(JSON.stringify(policy));
+    logger.info("Authorizer outcome", {
+      requestId,
+      outcome: "authorized",
+    });
 
     return policy;
-  } catch (error) {
-    logger.error(error);
+  } catch {
+    logger.warn("Authorizer outcome", {
+      requestId,
+      outcome: "unauthorized",
+    });
 
     throw new Error("Unauthorized");
   }

@@ -1,6 +1,7 @@
 import { FilePDFStrategy } from '@/components/documents/strategies/FilePDFStrategy';
 import { usePDFViewerStore } from '@/stores';
 import type { StoreDocument } from '@/stores/PDFViewerStore';
+import { DivisionEnum } from '@/types/common';
 import { DocumentRequestType } from '@/types/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { inject } from 'vue';
@@ -67,6 +68,8 @@ describe('FilePDFStrategy annotation context', () => {
         { base64Pdf: 'cGRm', pageRanges: [{ start: 0, end: 0 }] }
       );
 
+      const division = isCriminal ? DivisionEnum.R : DivisionEnum.I;
+
       expect(context).toEqual({
         documents: [
           {
@@ -76,7 +79,7 @@ describe('FilePDFStrategy annotation context', () => {
               'sha256:c35b21d6ca39aa7cc3b79a705d989f1a6e88b99ab43988d74048799e3db926a3',
             labels: {
               physicalFileId: 'file-1',
-              division: 'R',
+              division,
               courtClassCd: 'A',
               documentId: 'document-1',
               isCriminal: String(isCriminal),

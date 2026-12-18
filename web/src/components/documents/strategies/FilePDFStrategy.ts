@@ -1,10 +1,8 @@
-import { BaseStoreBackedPDFStrategy } from './BaseStoreBackedPDFStrategy';
-import { OutlineItem, PDFViewerInformationContext } from './PDFViewerTypes';
-import { buildGroupedEntriesOutline } from './OutlineBuilder';
 import { GeneratePdfResponse } from '@/components/documents/models/GeneratePdf';
 import { FilesService } from '@/services/FilesService';
 import { usePDFViewerStore } from '@/stores';
 import { StoreDocument } from '@/stores/PDFViewerStore';
+import { DivisionEnum } from '@/types/common';
 import { inject } from 'vue';
 import {
   AnnotationDocumentKind,
@@ -12,6 +10,9 @@ import {
   createPdfDocumentHash,
   PDFAnnotationContext,
 } from './AnnotationDocumentContext';
+import { BaseStoreBackedPDFStrategy } from './BaseStoreBackedPDFStrategy';
+import { buildGroupedEntriesOutline } from './OutlineBuilder';
+import { OutlineItem, PDFViewerInformationContext } from './PDFViewerTypes';
 
 export class FilePDFStrategy extends BaseStoreBackedPDFStrategy<
   StoreDocument,
@@ -104,6 +105,9 @@ export class FilePDFStrategy extends BaseStoreBackedPDFStrategy<
     const kind = document.request.data.isCriminal
       ? AnnotationDocumentKind.CRIMINAL_DOCUMENT
       : AnnotationDocumentKind.CIVIL_DOCUMENT;
+    const division = document.request.data.isCriminal
+      ? DivisionEnum.R
+      : DivisionEnum.I;
 
     return {
       documents: [
@@ -118,7 +122,7 @@ export class FilePDFStrategy extends BaseStoreBackedPDFStrategy<
           documentSourceDate: document.request.data.date?.toISOString(),
           labels: {
             physicalFileId: scopeId,
-            division: document.request.data.courtDivisionCd,
+            division,
             courtClassCd: document.request.data.courtClassCd,
             documentId: sourceDocumentId,
             isCriminal: String(document.request.data.isCriminal),

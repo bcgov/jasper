@@ -653,6 +653,7 @@ public class SharedDriveFileServiceTests
         dto.SizeBytes.Should().Be(12345);
         dto.CreatedUtc.Should().Be(createdDate);
         dto.MatchedRoomFolder.Should().Be("CTR001");
+        dto.RelativeDirectory.Should().Be("CTR001");
     }
 
     [Fact]
@@ -682,6 +683,33 @@ public class SharedDriveFileServiceTests
         // Assert
         result.Should().HaveCount(1);
         result[0].MatchedRoomFolder.Should().Be("CTR001");
+        result[0].RelativeDirectory.Should().Be(@"CTR001\Subfolder\Deep");
+    }
+
+    [Theory]
+    [InlineData("CTR001/Bail/Applications", @"CTR001\Bail\Applications")]
+    [InlineData(@"CTR001\Bail", @"CTR001\Bail")]
+    [InlineData("/CTR002/Bail/Applications/", @"CTR002\Bail\Applications")]
+    [InlineData(@"\CTR002\Bail\", @"CTR002\Bail")]
+    [InlineData(@"/\CTR002/Bail\Applications\/", @"CTR002\Bail\Applications")]
+    [InlineData(null, "")]
+    [InlineData("", "")]
+    public async Task FindFilesAsync_NormalizesRelativeDirectory(string relativeDirectory, string expectedDirectory)
+    {
+        // Arrange
+        var service = CreateService();
+        var request = CreateValidRequest();
+        var smbFile = CreateSmbFileInfo("document.pdf", relativeDirectory);
+
+        _mockFileSystemClient
+            .Setup(c => c.ListFilesAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([smbFile]);
+
+        // Act
+        var result = await service.FindFilesAsync(request);
+
+        // Assert
+        result.Should().ContainSingle().Which.RelativeDirectory.Should().Be(expectedDirectory);
     }
 
     [Fact]

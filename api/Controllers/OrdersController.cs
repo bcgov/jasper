@@ -1,4 +1,5 @@
-﻿using System.Globalization;
+﻿using System;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -6,6 +7,9 @@ using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using MongoDB.Driver;
 using Scv.Api.Infrastructure.Authorization;
 using Scv.Api.Infrastructure.Validation;
 using Scv.Api.Models;
@@ -113,6 +117,93 @@ public class OrdersController(
         [FromServices] IOrderReportingService reportingService, CancellationToken cancellationToken)
     {
         return Ok(await reportingService.GetSearchJudgesAsync(cancellationToken));
+    }
+
+    [HttpGet("admin/{id}")]
+    [Authorize(AuthenticationSchemes = "SiteMinder, OpenIdConnect", Policy = nameof(ProviderAuthorizationHandler))]
+    [RequiresPermission(permissions: Permission.VIEW_ORDER_ADMIN_DETAILS)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [ProducesResponseType(typeof(OrderAdminDetailsResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<OrderAdminDetailsResponse>> GetOrderAdminDetails(
+        [FromRoute, ObjectId] string id,
+        [FromServices] IOrderReportingService reportingService,
+        CancellationToken cancellationToken)
+    {
+        var details = await reportingService.GetOrderDetailsAsync(id, cancellationToken);
+        if (details is null)
+        {
+            return NotFound();
+        }
+
+        return Ok(details);
+    }
+
+    [HttpGet("admin/reassignment/judges")]
+    [Authorize(AuthenticationSchemes = "SiteMinder, OpenIdConnect", Policy = nameof(ProviderAuthorizationHandler))]
+    [RequiresPermission(permissions: Permission.REASSIGN_ORDERS)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [ProducesResponseType(typeof(OrderReassignmentJudge[]), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    public async Task<ActionResult<OrderReassignmentJudge[]>> GetReassignmentJudges(CancellationToken cancellationToken)
+    {
+        var result = await _orderService.GetReassignmentJudgesAsync(cancellationToken);
+        return result.Succeeded
+            ? Ok(result.Payload)
+            : StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = result.Errors });
+    }
+
+    [HttpPatch("admin/{id}/assignment")]
+    [Authorize(AuthenticationSchemes = "SiteMinder, OpenIdConnect", Policy = nameof(ProviderAuthorizationHandler))]
+    [RequiresPermission(permissions: Permission.REASSIGN_ORDERS)]
+    [ProducesResponseType(typeof(OrderReassignmentResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    public async Task<ActionResult<OrderReassignmentResponse>> ReassignOrder([FromRoute, ObjectId] string id,
+        [FromBody] OrderReassignmentRequest request, CancellationToken cancellationToken)
+    {
+        var result = await _orderService.ReassignOrderAsync(id, request, User.UserId(), cancellationToken);
+        if (result.Succeeded)
+        {
+            return Ok(result.Payload);
+        }
+
+        var status = result.Errors.FirstOrDefault() switch
+        {
+            OrderService.ReassignmentOrderNotFound => StatusCodes.Status404NotFound,
+            OrderService.ReassignmentListingUnavailable => StatusCodes.Status503ServiceUnavailable,
+            _ => StatusCodes.Status400BadRequest
+        };
+        return StatusCode(status, new { error = result.Errors });
+    }
+
+    /// <summary>Permanently deletes a JASPER order.</summary>
+    [HttpDelete("admin/{id}")]
+    [Authorize(AuthenticationSchemes = "SiteMinder, OpenIdConnect", Policy = nameof(ProviderAuthorizationHandler))]
+    [RequiresPermission(permissions: Permission.DELETE_ORDERS)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status500InternalServerError)]
+    public async Task<IActionResult> DeleteAdminOrder([FromRoute, ObjectId] string id,
+        [FromServices] ILogger<OrdersController> logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _orderService.DeleteAdminOrderAsync(id, User.UserId(), cancellationToken)
+                ? NoContent()
+                : NotFound();
+        }
+        catch (Exception exception) when (exception is DbUpdateException or MongoException
+            or TimeoutException or InvalidOperationException)
+        {
+            logger.LogError(exception, "Unable to delete order {OrderId}.", id.SanitizeForLog());
+            return Problem(title: "Unable to delete the order.", statusCode: StatusCodes.Status500InternalServerError);
+        }
     }
 
     /// <summary>

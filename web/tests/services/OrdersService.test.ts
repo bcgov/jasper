@@ -51,6 +51,34 @@ describe('OrderService', () => {
     };
     const parameters = { ...filters, orderId: filters.orderId?.trim() };
 
+    it('requests administrative details using only the encoded route ID', async () => {
+      const response = { orderId: 'legacy/id', packageNumber: 0 };
+      const { signal } = new AbortController();
+      vi.mocked(mockHttpService.get).mockResolvedValueOnce(response);
+
+      await expect(
+        service.getOrderAdminDetails(response.orderId, signal)
+      ).resolves.toBe(response);
+      expect(mockHttpService.get).toHaveBeenCalledExactlyOnceWith(
+        'api/orders/admin/legacy%2Fid',
+        {},
+        { signal, suppressErrorNotification: true }
+      );
+    });
+
+    it('deletes by encoded route ID and discards the empty response', async () => {
+      const { signal } = new AbortController();
+      vi.mocked(mockHttpService.delete).mockResolvedValueOnce('');
+
+      await expect(service.deleteAdminOrder('legacy/id', signal)).resolves.toBeUndefined();
+      expect(mockHttpService.delete).toHaveBeenCalledExactlyOnceWith(
+        'api/orders/admin/legacy%2Fid',
+        {},
+        'json',
+        { signal, suppressErrorNotification: true }
+      );
+    });
+
     it('sends exact scalar filters and explicit pagination and sorting', async () => {
       const response = { records: [], totalCount: 0 };
       const { signal } = new AbortController();

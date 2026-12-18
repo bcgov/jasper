@@ -16,6 +16,8 @@ namespace Scv.Db.Repositories;
 
 public interface IOrderQueryRepository
 {
+    Task<OrderSearchRecord?> GetByIdAsync(string id, CancellationToken cancellationToken = default);
+
     Task<OrderSearchPage> SearchAsync(OrderSearchCriteria criteria, int offset, int pageSize,
         OrderSearchSortField sortField = OrderSearchSortField.Received, bool descending = true,
         CancellationToken cancellationToken = default);
@@ -29,6 +31,13 @@ public interface IOrderQueryRepository
 
 public sealed class OrderQueryRepository(JasperDbContext context) : IOrderQueryRepository
 {
+    public async Task<OrderSearchRecord?> GetByIdAsync(string id, CancellationToken cancellationToken = default)
+    {
+        var match = context.Orders.AsNoTracking().Where(order => order.Id == id).Take(1);
+        return await ReadRecordsAsync(match, cancellationToken, includeReassignmentCount: true)
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
     public async Task<OrderSearchPage> SearchAsync(OrderSearchCriteria criteria, int offset, int pageSize,
         OrderSearchSortField sortField = OrderSearchSortField.Received, bool descending = true,
         CancellationToken cancellationToken = default)
@@ -66,7 +75,6 @@ public sealed class OrderQueryRepository(JasperDbContext context) : IOrderQueryR
                 order.Id
             });
 
-        // Rows for a judge are contiguous, with the newest candidate name first.
         var judges = new List<AssignedJudgeOption>();
         cancellationToken.ThrowIfCancellationRequested();
         await foreach (var row in rows.AsAsyncEnumerable().WithCancellation(cancellationToken))
@@ -78,6 +86,10 @@ public sealed class OrderQueryRepository(JasperDbContext context) : IOrderQueryR
             }
 
             var name = string.IsNullOrWhiteSpace(row.SentToName) ? null : row.SentToName;
+            // Rows are grouped by JudgeId and sorted newest first (Ent_Dtm, then
+            // Id descending), so only the last added judge needs checking.
+            // If newer rows have no usable name, keep the first non-blank name
+            // from an older row as a fallback when PCSS cannot resolve the judge.
             if (judges.Count == 0 || judges[^1].JudgeId != judgeId)
             {
                 judges.Add(new AssignedJudgeOption(judgeId, name));
@@ -142,7 +154,7 @@ public sealed class OrderQueryRepository(JasperDbContext context) : IOrderQueryR
     }
 
     private static async IAsyncEnumerable<OrderSearchRecord> ReadRecordsAsync(IQueryable<Order> orders,
-        [EnumeratorCancellation] CancellationToken cancellationToken)
+        [EnumeratorCancellation] CancellationToken cancellationToken, bool includeReassignmentCount = false)
     {
         // Keep the scalar projection in the form translated by MongoDB EF Core, including nullable casts for missing fields.
         var rows = orders.Select(order => new
@@ -161,7 +173,8 @@ public sealed class OrderQueryRepository(JasperDbContext context) : IOrderQueryR
             order.ProcessedDate,
             order.OrderRequest.FullFileNo,
             order.StyleOfCause,
-            order.OrderRequest.CourtLocationDesc
+            order.OrderRequest.CourtLocationDesc,
+            ReassignmentNotificationsSent = includeReassignmentCount ? (int?)order.ReassignmentNotificationsSent : null
         });
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -170,7 +183,10 @@ public sealed class OrderQueryRepository(JasperDbContext context) : IOrderQueryR
             cancellationToken.ThrowIfCancellationRequested();
             yield return new OrderSearchRecord(row.Id, row.PackageId, row.JudgeId, row.SentToName,
                 row.CourtListTypeCd, row.PriorityType, row.Status, row.SubmitStatus, row.Signed, row.Ent_Dtm,
-                row.Upd_Dtm, row.ProcessedDate, row.FullFileNo, row.StyleOfCause, row.CourtLocationDesc);
+                row.Upd_Dtm, row.ProcessedDate, row.FullFileNo, row.StyleOfCause, row.CourtLocationDesc)
+            {
+                ReassignmentNotificationsSent = row.ReassignmentNotificationsSent ?? 0
+            };
         }
     }
 }

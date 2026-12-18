@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Claims;
+using System.Threading;
 using System.Threading.Tasks;
 using CSOCommon.Clients.JudicialServices;
 using CSOCommon.Models;
@@ -14,10 +15,12 @@ using MapsterMapper;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using MongoDB.Bson;
 using Newtonsoft.Json;
 using Scv.Api.Documents;
 using Scv.Api.Documents.Extractors;
 using Scv.Api.Jobs;
+using Scv.Api.Models;
 using Scv.Api.SignalR.Notifications;
 using Scv.Core.Helpers.Extensions;
 using Scv.Core.Infrastructure;
@@ -58,6 +61,10 @@ public interface IOrderService : ICrudService<OrderDto>
     Task<OperationResult> ValidateOrderRequestAsync(OrderRequestDto dto);
     Task<OperationResult<OrderDto>> ProcessOrderRequestAsync(OrderRequestDto dto);
     Task<OperationResult> ReviewOrder(string id, OrderReviewDto orderReview);
+    Task<OperationResult<OrderReassignmentJudge[]>> GetReassignmentJudgesAsync(CancellationToken cancellationToken);
+    Task<OperationResult<OrderReassignmentResponse>> ReassignOrderAsync(string id, OrderReassignmentRequest request,
+        string administratorUserId, CancellationToken cancellationToken);
+    Task<bool> DeleteAdminOrderAsync(string id, string administratorUserId, CancellationToken cancellationToken);
     Task<IEnumerable<OrderViewDto>> GetJudgeOrdersAsync(int judgeId);
     Task<OperationResult> SubmitOrder(string id);
     Task<OperationResult> RetrySubmitOrderAsync(int packageId, int judgeId);
@@ -71,6 +78,8 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
     private const string OrderNotFoundMessage = "Order not found";
 
     public const string OrderAlreadyProcessedMessage = "Order has already been processed.";
+    internal const string ReassignmentOrderNotFound = "Order not found.";
+    internal const string ReassignmentListingUnavailable = "The active judge listing is unavailable.";
 
     private readonly ICourtFileService _courtFileService;
     private readonly IJudgeService _judgeService;
@@ -83,6 +92,9 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
     private readonly IAntiVirusService _antiVirusService;
     private readonly OrderSubmittedAckNotification _orderSubmittedAck;
     private readonly IPdfPageEditor _pdfPageEditor;
+    private readonly IUserService _userService;
+    private readonly IEmailTemplateService _emailTemplateService;
+    private readonly IConfiguration _configuration;
 
     public override string CacheName => "GetOrdersAsync";
 
@@ -101,7 +113,9 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
         ICsoTextSanitizer csoTextSanitizer,
         IAntiVirusService antiVirusService,
         OrderSubmittedAckNotification orderSubmittedAck,
-        IPdfPageEditor pdfPageEditor
+        IPdfPageEditor pdfPageEditor,
+        IUserService userService,
+        IEmailTemplateService emailTemplateService
     ) : base(
             cache,
             mapper,
@@ -120,6 +134,9 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
         _antiVirusService = antiVirusService;
         _orderSubmittedAck = orderSubmittedAck;
         _pdfPageEditor = pdfPageEditor;
+        _userService = userService;
+        _emailTemplateService = emailTemplateService;
+        _configuration = configuration;
     }
 
     public async Task<OperationResult> ValidateOrderRequestAsync(OrderRequestDto dto)
@@ -228,6 +245,199 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
             return OperationResult<OrderDto>.Failure("Something went wrong when upserting the Order");
         }
 
+    }
+
+    public async Task<OperationResult<OrderReassignmentJudge[]>> GetReassignmentJudgesAsync(CancellationToken cancellationToken)
+    {
+        var listing = await GetActiveReassignmentJudgesAsync(cancellationToken);
+        if (!listing.Succeeded)
+        {
+            return OperationResult<OrderReassignmentJudge[]>.Failure(ReassignmentListingUnavailable);
+        }
+
+        var duplicateJudgeIds = listing.Payload.GroupBy(judge => judge.DisplayName)
+            .Where(group => group.Count() > 1)
+            .SelectMany(group => group.Select(judge => judge.PersonId))
+            .ToArray();
+        Dictionary<int, string> emails = [];
+        if (duplicateJudgeIds.Length > 0)
+        {
+            try
+            {
+                emails = await _userService.GetJudgeEmailsAsync(duplicateJudgeIds);
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                Logger.LogWarning(exception, "Unable to load judge emails for order reassignment.");
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return OperationResult<OrderReassignmentJudge[]>.Success(listing.Payload
+            .Select(judge => new OrderReassignmentJudge(judge.PersonId, judge.DisplayName,
+                emails.GetValueOrDefault(judge.PersonId))).ToArray());
+    }
+
+    public async Task<OperationResult<OrderReassignmentResponse>> ReassignOrderAsync(string id,
+        OrderReassignmentRequest request, string administratorUserId, CancellationToken cancellationToken)
+    {
+        if (!ObjectId.TryParse(id, out var orderId) || request is null || request.JudgeId <= 0)
+        {
+            return OperationResult<OrderReassignmentResponse>.Failure("A valid order and target judge are required.");
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var order = await Repo.GetByIdAsync(orderId.ToString());
+        if (order is null)
+        {
+            return OperationResult<OrderReassignmentResponse>.Failure(ReassignmentOrderNotFound);
+        }
+
+        if (order.Status != OrderStatus.Pending || order.SubmitStatus != SubmitStatus.Pending)
+        {
+            return OperationResult<OrderReassignmentResponse>.Failure("Only pending orders with pending submission can be reassigned.");
+        }
+
+        if (request.JudgeId == order.JudgeId)
+        {
+            return OperationResult<OrderReassignmentResponse>.Failure("Select a different judge.");
+        }
+
+        var referral = order.OrderRequest?.Referral;
+        if (referral is null)
+        {
+            return OperationResult<OrderReassignmentResponse>.Failure("The order does not have referral information.");
+        }
+
+        var listing = await GetActiveReassignmentJudgesAsync(cancellationToken);
+        if (!listing.Succeeded)
+        {
+            return OperationResult<OrderReassignmentResponse>.Failure(ReassignmentListingUnavailable);
+        }
+
+        var judge = listing.Payload.SingleOrDefault(item => item.PersonId == request.JudgeId);
+        if (judge is null)
+        {
+            return OperationResult<OrderReassignmentResponse>.Failure("Select a valid active judge.");
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        order.JudgeId = judge.PersonId;
+        referral.SentToPartId = judge.ParticipantId;
+        referral.SentToName = judge.Name;
+
+        await Repo.UpdateAsync(order);
+        InvalidateCache(CacheName);
+        // Persistence is complete even if the request disconnects or notification fails.
+        await NotifyReassignedJudgeAsync(order, judge, administratorUserId);
+        return OperationResult<OrderReassignmentResponse>.Success(new(judge.PersonId, judge.Name));
+    }
+
+    public async Task<bool> DeleteAdminOrderAsync(string id, string administratorUserId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var order = await Repo.GetByIdAsync(ObjectId.Parse(id).ToString());
+        if (order is null)
+        {
+            return false;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        await Repo.DeleteAsync(order);
+        InvalidateCache(CacheName);
+        Logger.LogInformation("Order {OrderId} deleted by administrator {AdministratorId}.",
+            order.Id.SanitizeForLog(), administratorUserId.SanitizeForLog());
+        return true;
+    }
+
+    private sealed record ReassignmentJudge(int PersonId, double ParticipantId, string Name, string DisplayName);
+
+    private async Task<OperationResult<ReassignmentJudge[]>> GetActiveReassignmentJudgesAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var judges = await _judgeService.GetJudges(
+            [
+                JudgeService.CHIEF_JUDGE,
+                JudgeService.ASSOC_CHIEF_JUDGE,
+                JudgeService.REGIONAL_ADMIN_JUDGE,
+                JudgeService.PUISNE_JUDGE,
+                JudgeService.SENIOR_JUDGE
+            ]).WaitAsync(cancellationToken);
+            var eligibleJudges = judges
+                .Where(judge => judge.PersonId > 0 && judge.ParticipantId is > 0
+                    && double.IsFinite(judge.ParticipantId.Value))
+                .Select(judge =>
+                {
+                    var name = $"{judge.FirstName} {judge.LastName}".Trim();
+                    var displayName = string.IsNullOrWhiteSpace(judge.FullName) ? name : judge.FullName.Trim();
+                    return new ReassignmentJudge(judge.PersonId, judge.ParticipantId.Value, name, displayName);
+                })
+                .Where(judge => judge.Name.Length > 0)
+                .DistinctBy(judge => (judge.PersonId, judge.ParticipantId, judge.Name))
+                .GroupBy(judge => judge.PersonId)
+                .Where(group => group.Count() == 1)
+                .Select(group => group.Single())
+                .ToArray();
+            return OperationResult<ReassignmentJudge[]>.Success(eligibleJudges);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            Logger.LogWarning(exception, "Unable to load active judges for order reassignment.");
+            return OperationResult<ReassignmentJudge[]>.Failure(ReassignmentListingUnavailable);
+        }
+    }
+
+    private async Task NotifyReassignedJudgeAsync(Order order, ReassignmentJudge judge, string administratorUserId)
+    {
+        try
+        {
+            var user = await _userService.GetByJudgeIdAsync(judge.PersonId);
+            if (string.IsNullOrWhiteSpace(user?.Email))
+            {
+                Logger.LogWarning("No email recipient for reassigned order {OrderId} and judge {JudgeId}.",
+                    order.Id, judge.PersonId);
+                return;
+            }
+
+            var administratorName = await GetAdministratorNameAsync(administratorUserId);
+            var request = order.OrderRequest;
+            await _emailTemplateService.SendEmailTemplateAsync(EmailTemplate.ORDER_MANUAL_REASSIGNMENT, user.Email, new
+            {
+                JudgeName = judge.Name,
+                AdministratorName = administratorName,
+                LocationName = request.CourtLocationDesc,
+                CaseFileNumber = request.CourtFileNo,
+                IsPriority = PriorityTypeDescriptor.IsPriority(request.Referral.PriorityType),
+                PriorityTypeDesc = PriorityTypeDescriptor.Describe(request.Referral.PriorityType),
+                SupportAccount = _configuration.GetNonEmptyValue("SUPPORT_ACCOUNT")
+            });
+        }
+        catch (Exception exception)
+        {
+            Logger.LogError(exception, "Unable to notify the assigned judge for order {OrderId}.", order.Id);
+        }
+    }
+
+    private async Task<string> GetAdministratorNameAsync(string administratorUserId)
+    {
+        if (string.IsNullOrWhiteSpace(administratorUserId))
+        {
+            return null;
+        }
+
+        try
+        {
+            var administrator = await _userService.GetByIdAsync(administratorUserId);
+            var name = $"{administrator?.FirstName?.Trim()} {administrator?.LastName?.Trim()}".Trim();
+            return name.Length > 0 ? name : null;
+        }
+        catch (Exception exception)
+        {
+            Logger.LogWarning(exception, "Unable to resolve the administrator name for order reassignment.");
+            return null;
+        }
     }
 
     public async Task<OperationResult> ReviewOrder(string id, OrderReviewDto orderReview)

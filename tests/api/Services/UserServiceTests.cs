@@ -709,6 +709,29 @@ public class UserServiceTests : ServiceTestBase
     }
 
     [Fact]
+    public async Task GetJudgeEmailsAsync_QueriesOnlyTheRequestedJudgeIdsInOneBatch()
+    {
+        User[] users =
+        [
+            new() { JudgeId = 10, FirstName = "Alex", LastName = "Smith", Email = " one@example.com " },
+            new() { JudgeId = 11, FirstName = "Alex", LastName = "Smith", Email = "two@example.com" },
+            new() { JudgeId = 12, FirstName = "Alex", LastName = "Smith", Email = " " },
+            new() { JudgeId = 13, FirstName = "Alex", LastName = "Smith", Email = "other@example.com" },
+            new() { FirstName = "Alex", LastName = "Smith", Email = "unlinked@example.com" }
+        ];
+        _mockUserRepo.Setup(repo => repo.FindAsync(It.IsAny<Expression<Func<User, bool>>>()))
+            .ReturnsAsync((Expression<Func<User, bool>> predicate) => users.Where(predicate.Compile()));
+
+        var emails = await _userService.GetJudgeEmailsAsync([10, 11, 12]);
+
+        Assert.Equal(2, emails.Count);
+        Assert.Equal("one@example.com", emails[10]);
+        Assert.Equal("two@example.com", emails[11]);
+        _mockUserRepo.Verify(repo => repo.FindAsync(It.IsAny<Expression<Func<User, bool>>>()), Times.Once);
+        _mockUserRepo.VerifyNoOtherCalls();
+    }
+
+    [Fact]
     public async Task GetByJudgeIdAsync_ShouldReturnNull_WhenJudgeIdDoesNotExist()
     {
         var judgeId = _faker.Random.Int(1, 1000);

@@ -201,7 +201,19 @@
           @update:options="changeTableOptions"
         >
           <template #[`item.orderId`]="{ item }">
-            <span class="order-search-wrap">{{ item.orderId }}</span>
+            <RouterLink
+              v-if="canViewOrderDetails"
+              :to="{
+                name: 'OrderAdminDetails',
+                params: { orderId: item.orderId },
+              }"
+              class="order-search-wrap"
+              target="_blank"
+              rel="noopener"
+            >
+              {{ item.orderId }}
+            </RouterLink>
+            <span v-else class="order-search-wrap">{{ item.orderId }}</span>
           </template>
           <template #[`item.judgeName`]="{ item }">
             <span class="order-search-wrap">{{ item.judgeName }}</span>
@@ -251,6 +263,10 @@
     OrderSearchResponse,
     OrderSearchSortField,
   } from '@/types/OrderSearch';
+  import {
+    formatOrderReportingDateTime as formatReceived,
+    orderReportingLabel as displayLabel,
+  } from '@/utils/orderReporting';
   import { DateTime } from 'luxon';
   import {
     computed,
@@ -337,6 +353,9 @@
   const commonStore = useCommonStore();
   const snackbarStore = useSnackbarStore();
   const permissions = computed(() => commonStore.userInfo?.permissions ?? []);
+  const canViewOrderDetails = computed(() =>
+    permissions.value.includes(PERMISSIONS.VIEW_ORDER_ADMIN_DETAILS)
+  );
   const canSearch = computed(() =>
     permissions.value.includes(PERMISSIONS.SEARCH_ORDERS)
   );
@@ -373,17 +392,6 @@
   );
   const isExporting = ref(false);
   let exportRequest: AbortController | undefined;
-
-  function displayLabel(items: LookupCode[], value?: string | number | null) {
-    if (value == null) return '';
-    return items.find((item) => item.code === value)?.shortDesc ?? value;
-  }
-
-  function formatReceived(timestamp?: string | null) {
-    if (!timestamp) return '';
-    const received = DateTime.fromISO(timestamp, { zone: 'UTC-7' });
-    return received.isValid ? received.toFormat('dd-MMM-yyyy h:mm a') : '';
-  }
 
   function validDate(value: string) {
     return (

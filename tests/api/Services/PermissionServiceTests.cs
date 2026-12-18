@@ -82,16 +82,20 @@ public class PermissionServiceTests
     [Fact]
     public async Task UpdatePermissionAsync_ShouldUpdateAndReturnMappedPermission()
     {
-        var fakeId = _faker.Random.AlphaNumeric(10);
-        var randomIndex = _faker.Random.Number(0, Permission.ALL_PERMISIONS.Count - 1);
-        var permission = Permission.ALL_PERMISIONS[randomIndex];
+        var permission = new Permission
+        {
+            Name = "Test permission",
+            Code = "TEST_PERMISSION",
+            Description = "Original description",
+            IsActive = true
+        };
         var updateDto = new PermissionDto
         {
-            Id = fakeId,
-            Description = _faker.Lorem.Paragraph(),
-            IsActive = _faker.Random.Bool()
+            Id = permission.Id,
+            Description = "Updated description",
+            IsActive = false
         };
-        _mockPermissionRepo.Setup(r => r.GetByIdAsync(fakeId)).ReturnsAsync(permission);
+        _mockPermissionRepo.Setup(r => r.GetByIdAsync(updateDto.Id)).ReturnsAsync(permission);
         _mockPermissionRepo.Setup(r => r.UpdateAsync(It.IsAny<Permission>())).Returns(Task.CompletedTask);
 
         var result = await _permissionService.UpdateAsync(updateDto);
@@ -100,7 +104,7 @@ public class PermissionServiceTests
         Assert.True(result.Succeeded);
         Assert.Equal(updateDto.Description, result.Payload.Description);
         Assert.Equal(updateDto.IsActive, result.Payload.IsActive);
-        _mockPermissionRepo.Verify(r => r.GetByIdAsync(fakeId), Times.Once);
+        _mockPermissionRepo.Verify(r => r.GetByIdAsync(updateDto.Id), Times.Once);
         _mockPermissionRepo.Verify(r => r.UpdateAsync(It.IsAny<Permission>()), Times.Once);
     }
 

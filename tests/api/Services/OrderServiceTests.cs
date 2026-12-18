@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Security.Claims;
+using System.Threading;
 using System.Threading.Tasks;
 using Bogus;
 using CSOCommon.Clients.JudicialServices;
@@ -17,6 +18,7 @@ using LazyCache.Providers;
 using Mapster;
 using MapsterMapper;
 using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -31,6 +33,7 @@ using Scv.Api.SignalR.Notifications;
 using Scv.Db.Models;
 using Scv.Db.Repositories;
 using Scv.Models;
+using Scv.Models.AccessControlManagement;
 using Scv.Models.Order;
 using Xunit;
 
@@ -40,6 +43,8 @@ public class OrderServiceTests : ServiceTestBase
 {
     private readonly Faker _faker;
     private readonly Mock<IRepositoryBase<Order>> _mockOrderRepo;
+    private readonly Mock<IUserService> _reassignmentUsers = new();
+    private readonly Mock<IEmailTemplateService> _reassignmentEmails = new();
     private readonly Mock<FileServicesClient> _mockFileServicesClient;
     private readonly CourtFileService _courtFileService;
     private readonly Mock<IJudgeService> _mockJudgeService;
@@ -128,7 +133,9 @@ public class OrderServiceTests : ServiceTestBase
             _mockCsoTextSanitizer.Object,
             _mockAntiVirusService.Object,
             _orderSubmittedAckNotification,
-            _mockPdfPageEditor.Object);
+            _mockPdfPageEditor.Object,
+            _reassignmentUsers.Object,
+            _reassignmentEmails.Object);
     }
 
     private static bool HasExpectedCommentJson(string json, string comments, string rejectionReasons, string directions, bool clerkToSign)
@@ -155,6 +162,8 @@ public class OrderServiceTests : ServiceTestBase
         var mockPartIdSection = new Mock<IConfigurationSection>();
         mockPartIdSection.Setup(s => s.Value).Returns(_requestPartId);
         _mockConfiguration.Setup(c => c.GetSection("Request:PartId")).Returns(mockPartIdSection.Object);
+        _mockConfiguration.Setup(c => c.GetSection("SUPPORT_ACCOUNT")).Returns(Mock.Of<IConfigurationSection>(
+            section => section.Value == "support@example.com"));
     }
 
     #region GetJudgeOrders Tests
@@ -1196,6 +1205,442 @@ public class OrderServiceTests : ServiceTestBase
 
     #endregion
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task ReassignOrder_LeavesOriginalRecipientUnsetAcrossRepeatedAssignmentsAndReturn(int reassignmentNotifications)
+    {
+        var order = CreateOrder();
+        order.JudgeId = 99;
+        order.SubmitStatus = SubmitStatus.Pending;
+        order.OrderRequest.Referral.SentToPartId = 91;
+        order.OrderRequest.Referral.SentToName = "Original Judge";
+        order.Ent_Dtm = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var enteredUtc = order.Ent_Dtm;
+        order.ReminderNotificationsSent = 2;
+        order.ReassignmentNotificationsSent = reassignmentNotifications;
+        order.SubmitAttempts = 1;
+        order.Signed = true;
+        var document = new byte[] { 1, 2, 3 };
+        order.DocumentData = document;
+        order.OrderRequest.Referral.PackageId = 321;
+        SetReassignmentJudges(order);
+        _mockOrderRepo.Setup(repo => repo.UpdateAsync(order)).Returns(Task.CompletedTask);
+
+        var first = await _orderService.ReassignOrderAsync(order.Id, new(32101), null, CancellationToken.None);
+
+        Assert.True(first.Succeeded);
+        Assert.Equal(32101, first.Payload.JudgeId);
+        Assert.Equal(481d, order.OrderRequest.Referral.SentToPartId);
+        Assert.Equal("New Judge", order.OrderRequest.Referral.SentToName);
+        Assert.Null(order.OriginalSentToPartId);
+        Assert.Null(order.OriginalSentToName);
+
+        var second = await _orderService.ReassignOrderAsync(order.Id, new(32102), null, CancellationToken.None);
+
+        Assert.True(second.Succeeded);
+        Assert.Equal(32102, order.JudgeId);
+        Assert.Equal(482d, order.OrderRequest.Referral.SentToPartId);
+        Assert.Equal("Final Judge", order.OrderRequest.Referral.SentToName);
+        Assert.Null(order.OriginalSentToPartId);
+        Assert.Null(order.OriginalSentToName);
+
+        var returned = await _orderService.ReassignOrderAsync(order.Id, new(99), null, CancellationToken.None);
+
+        Assert.True(returned.Succeeded);
+        Assert.Equal(99, order.JudgeId);
+        Assert.Equal(91d, order.OrderRequest.Referral.SentToPartId);
+        Assert.Equal("Original Judge", order.OrderRequest.Referral.SentToName);
+        Assert.Null(order.OriginalSentToPartId);
+        Assert.Null(order.OriginalSentToName);
+        Assert.Equal(SubmitStatus.Pending, order.SubmitStatus);
+        Assert.Equal(OrderStatus.Pending, order.Status);
+        Assert.Equal(2, order.ReminderNotificationsSent);
+        Assert.Equal(reassignmentNotifications, order.ReassignmentNotificationsSent);
+        Assert.Equal(enteredUtc, order.Ent_Dtm);
+        Assert.Equal(1, order.SubmitAttempts);
+        Assert.True(order.Signed);
+        Assert.Same(document, order.DocumentData);
+        Assert.Equal(321, order.OrderRequest.Referral.PackageId);
+        _mockOrderRepo.Verify(repo => repo.UpdateAsync(order), Times.Exactly(3));
+    }
+
+    [Theory]
+    [InlineData(91d, "Original Judge")]
+    [InlineData(91d, null)]
+    [InlineData(null, "Original Judge")]
+    [InlineData(null, "")]
+    [InlineData(null, " ")]
+    [InlineData(null, " Original Judge ")]
+    public async Task ReassignOrder_PreservesExistingHistoricalValues(double? originalPartId, string originalName)
+    {
+        var order = CreateOrder();
+        order.SubmitStatus = SubmitStatus.Pending;
+        order.OriginalSentToPartId = originalPartId;
+        order.OriginalSentToName = originalName;
+        order.OrderRequest.Referral.SentToPartId = 123;
+        order.OrderRequest.Referral.SentToName = "Intermediate Judge";
+        order.ReassignmentNotificationsSent = 1;
+        SetReassignmentJudges(order);
+        _mockOrderRepo.Setup(repo => repo.UpdateAsync(order)).Returns(Task.CompletedTask);
+
+        var result = await _orderService.ReassignOrderAsync(order.Id, new(32101), null, CancellationToken.None);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(originalPartId, order.OriginalSentToPartId);
+        Assert.Equal(originalName, order.OriginalSentToName);
+        Assert.Equal(1, order.ReassignmentNotificationsSent);
+    }
+
+    [Theory]
+    [InlineData("  Devin ", " Smith  ", "Devin Smith")]
+    [InlineData("  Devin ", " ", "Devin")]
+    [InlineData(null, " Smith ", "Smith")]
+    [InlineData(" ", null, null)]
+    public async Task ReassignOrder_UsesTheAuthenticatedJasperNameAfterPersistence(
+        string firstName, string lastName, string expectedName)
+    {
+        const string administratorId = "authenticated-admin";
+        var order = CreateOrder();
+        order.SubmitStatus = SubmitStatus.Pending;
+        SetReassignmentJudges(order);
+        SetupHttpContextWithJudge(32102);
+        var persistence = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _mockOrderRepo.Setup(repo => repo.UpdateAsync(order)).Returns(persistence.Task);
+        _reassignmentUsers.Setup(service => service.GetByIdAsync(administratorId))
+            .ReturnsAsync(new UserDto { FirstName = firstName, LastName = lastName, ADUsername = "directory-name" });
+        _reassignmentUsers.Setup(service => service.GetByJudgeIdAsync(32101))
+            .ReturnsAsync(new UserDto { FirstName = "New", LastName = "Judge", Email = "judge@example.com" });
+
+        var assignment = _orderService.ReassignOrderAsync(order.Id, new(32101), administratorId, CancellationToken.None);
+        _mockOrderRepo.Verify(repo => repo.UpdateAsync(order), Times.Once);
+        _reassignmentUsers.VerifyNoOtherCalls();
+        _reassignmentEmails.VerifyNoOtherCalls();
+        persistence.SetResult(true);
+        var result = await assignment;
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(32101, result.Payload.JudgeId);
+        Assert.Equal("New Judge", result.Payload.JudgeName);
+        Assert.Equal(481d, order.OrderRequest.Referral.SentToPartId);
+        Assert.Equal("New Judge", order.OrderRequest.Referral.SentToName);
+        _reassignmentUsers.Verify(service => service.GetByIdAsync(administratorId), Times.Once);
+        _reassignmentUsers.Verify(service => service.GetByJudgeIdAsync(32101), Times.Once);
+        _reassignmentUsers.VerifyNoOtherCalls();
+        _reassignmentEmails.Verify(service => service.SendEmailTemplateAsync(
+            EmailTemplate.ORDER_MANUAL_REASSIGNMENT, "judge@example.com",
+            It.Is<object>(data => JObject.FromObject(data).Value<string>("AdministratorName") == expectedName
+                && JObject.FromObject(data).Value<string>("JudgeName") == "New Judge")), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReassignOrder_SucceedsAndUsesGenericNotificationWhenAdministratorLookupFails(bool lookupThrows)
+    {
+        const string administratorId = "authenticated-admin";
+        var order = CreateOrder();
+        order.SubmitStatus = SubmitStatus.Pending;
+        SetReassignmentJudges(order);
+        _mockOrderRepo.Setup(repo => repo.UpdateAsync(order)).Returns(Task.CompletedTask);
+        _reassignmentUsers.Setup(service => service.GetByJudgeIdAsync(32101))
+            .ReturnsAsync(new UserDto { Email = "judge@example.com" });
+        var lookup = _reassignmentUsers.Setup(service => service.GetByIdAsync(administratorId));
+        if (lookupThrows)
+        {
+            lookup.ThrowsAsync(new InvalidOperationException());
+        }
+        else
+        {
+            lookup.ReturnsAsync((UserDto)null);
+        }
+
+        var result = await _orderService.ReassignOrderAsync(order.Id, new(32101), administratorId, CancellationToken.None);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(32101, order.JudgeId);
+        _mockOrderRepo.Verify(repo => repo.UpdateAsync(order), Times.Once);
+        _reassignmentEmails.Verify(service => service.SendEmailTemplateAsync(
+            EmailTemplate.ORDER_MANUAL_REASSIGNMENT, "judge@example.com",
+            It.Is<object>(data => JObject.FromObject(data).Value<string>("AdministratorName") == null)), Times.Once);
+    }
+
+    [Fact]
+    public async Task ReassignOrder_SucceedsWhenNotificationDeliveryFails()
+    {
+        var order = CreateOrder();
+        order.SubmitStatus = SubmitStatus.Pending;
+        SetReassignmentJudges(order);
+        _mockOrderRepo.Setup(repo => repo.UpdateAsync(order)).Returns(Task.CompletedTask);
+        _reassignmentUsers.Setup(service => service.GetByJudgeIdAsync(32101))
+            .ReturnsAsync(new UserDto { Email = "judge@example.com" });
+        _reassignmentEmails.Setup(service => service.SendEmailTemplateAsync(
+                EmailTemplate.ORDER_MANUAL_REASSIGNMENT, "judge@example.com", It.IsAny<object>()))
+            .ThrowsAsync(new InvalidOperationException());
+
+        var result = await _orderService.ReassignOrderAsync(order.Id, new(32101), null, CancellationToken.None);
+
+        Assert.True(result.Succeeded);
+        _mockOrderRepo.Verify(repo => repo.UpdateAsync(order), Times.Once);
+        _reassignmentEmails.Verify(service => service.SendEmailTemplateAsync(
+            EmailTemplate.ORDER_MANUAL_REASSIGNMENT, "judge@example.com", It.IsAny<object>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(OrderStatus.Approved, SubmitStatus.Pending, 32101)]
+    [InlineData(OrderStatus.Unapproved, SubmitStatus.Pending, 32101)]
+    [InlineData(OrderStatus.OrderMade, SubmitStatus.Pending, 32101)]
+    [InlineData(OrderStatus.Pending, SubmitStatus.Sending, 32101)]
+    [InlineData(OrderStatus.Pending, SubmitStatus.Submitted, 32101)]
+    [InlineData(OrderStatus.Pending, SubmitStatus.Error, 32101)]
+    [InlineData(OrderStatus.Pending, null, 32101)]
+    [InlineData(OrderStatus.Pending, SubmitStatus.Pending, 99)]
+    [InlineData(OrderStatus.Pending, SubmitStatus.Pending, 0)]
+    public async Task ReassignOrder_RejectsIneligibleOrdersAndInvalidTargets(
+        OrderStatus status, SubmitStatus? submitStatus, int target)
+    {
+        var order = CreateOrder(status);
+        order.JudgeId = 99;
+        order.SubmitStatus = submitStatus;
+        if (status != OrderStatus.Pending)
+        {
+            order.ProcessedDate = DateTime.UtcNow;
+        }
+        SetReassignmentJudges(order);
+        var result = await _orderService.ReassignOrderAsync(order.Id, new(target), null, CancellationToken.None);
+
+        Assert.False(result.Succeeded);
+        _mockOrderRepo.Verify(repo => repo.UpdateAsync(It.IsAny<Order>()), Times.Never);
+        _reassignmentEmails.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ReassignOrder_RejectsTargetAbsentFromRestrictedJudgeListing()
+    {
+        var order = CreateOrder();
+        order.JudgeId = 99;
+        order.SubmitStatus = SubmitStatus.Pending;
+        SetReassignmentJudges(order);
+
+        var result = await _orderService.ReassignOrderAsync(order.Id, new(32103), null, CancellationToken.None);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal("Select a valid active judge.", Assert.Single(result.Errors));
+        _mockJudgeService.Verify(service => service.GetJudges(
+            It.Is<List<string>>(codes => MatchesReassignmentPositionCodes(codes)), null), Times.Once);
+        _mockOrderRepo.Verify(repo => repo.UpdateAsync(It.IsAny<Order>()), Times.Never);
+        _reassignmentEmails.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ReassignOrder_ReportsAnUnavailableListingWithoutSaving()
+    {
+        var order = CreateOrder();
+        order.SubmitStatus = SubmitStatus.Pending;
+        _mockOrderRepo.Setup(repo => repo.GetByIdAsync(order.Id)).ReturnsAsync(order);
+        _mockJudgeService.Setup(service => service.GetJudges(
+            It.Is<List<string>>(codes => MatchesReassignmentPositionCodes(codes)), null))
+            .ThrowsAsync(new InvalidOperationException());
+
+        var unavailable = await _orderService.ReassignOrderAsync(order.Id, new(32101), null, CancellationToken.None);
+
+        Assert.Equal("The active judge listing is unavailable.", Assert.Single(unavailable.Errors));
+        _mockJudgeService.Verify(service => service.GetJudges(
+            It.Is<List<string>>(codes => MatchesReassignmentPositionCodes(codes)), null), Times.Once);
+        _mockOrderRepo.Verify(repo => repo.UpdateAsync(It.IsAny<Order>()), Times.Never);
+        _reassignmentEmails.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ReassignOrder_DoesNotNotifyWhenSavingFails()
+    {
+        var order = CreateOrder();
+        order.SubmitStatus = SubmitStatus.Pending;
+        SetReassignmentJudges(order);
+        _mockOrderRepo.Setup(repo => repo.UpdateAsync(order)).ThrowsAsync(new InvalidOperationException());
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _orderService.ReassignOrderAsync(order.Id, new(32101), "authenticated-admin", CancellationToken.None));
+
+        _reassignmentEmails.VerifyNoOtherCalls();
+        _reassignmentUsers.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ReassignmentJudgeOptions_OnlyFetchEmailsForEligibleJudgesWithDuplicateNames()
+    {
+        _mockJudgeService.Setup(service => service.GetJudges(
+            It.Is<List<string>>(codes => MatchesReassignmentPositionCodes(codes)), null)).ReturnsAsync(
+        [
+            new PersonSearchItem { PersonId = 32101, ParticipantId = 481, FirstName = "Alexander", LastName = "Smith", FullName = "Alex Smith" },
+            new PersonSearchItem { PersonId = 32102, ParticipantId = 482, FirstName = "Alexandra", LastName = "Smith", FullName = "Alex Smith" },
+            new PersonSearchItem { PersonId = 32103, ParticipantId = null, FirstName = "Alex", LastName = "Smith", FullName = "Alex Smith" },
+            new PersonSearchItem { PersonId = 32104, ParticipantId = 483, FirstName = " ", FullName = "Alex Smith" },
+            new PersonSearchItem { PersonId = 32105, ParticipantId = 484, FirstName = "Jane", LastName = "Adams", FullName = "Adams, Jane" },
+            new PersonSearchItem { PersonId = 32106, ParticipantId = 485, FirstName = "Alex", LastName = "Smith" }
+        ]);
+        _reassignmentUsers.Setup(service => service.GetJudgeEmailsAsync(
+                It.Is<int[]>(ids => ids.SequenceEqual(new[] { 32101, 32102, 32106 }))))
+            .ReturnsAsync(new Dictionary<int, string> { [32101] = "one@example.com", [32102] = "two@example.com" });
+
+        var result = await _orderService.GetReassignmentJudgesAsync(CancellationToken.None);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(new[] { 32101, 32102, 32105, 32106 }, result.Payload.Select(judge => judge.JudgeId));
+        Assert.Equal(new[] { "Alex Smith", "Alex Smith", "Adams, Jane", "Alex Smith" },
+            result.Payload.Select(judge => judge.DisplayName));
+        Assert.Equal(new[] { "one@example.com", "two@example.com", null, null }, result.Payload.Select(judge => judge.Email));
+        _mockJudgeService.Verify(service => service.GetJudges(
+            It.Is<List<string>>(codes => MatchesReassignmentPositionCodes(codes)), null), Times.Once);
+        _reassignmentUsers.Verify(service => service.GetJudgeEmailsAsync(It.IsAny<int[]>()), Times.Once);
+        _reassignmentUsers.VerifyNoOtherCalls();
+        _mockOrderRepo.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ReassignmentJudgeOptions_PreservesListingOrderAndSkipsEmailsForUniqueDisplayNames()
+    {
+        _mockJudgeService.Setup(service => service.GetJudges(
+            It.Is<List<string>>(codes => MatchesReassignmentPositionCodes(codes)), null)).ReturnsAsync(
+        [
+            new PersonSearchItem { PersonId = 32101, ParticipantId = 481, FirstName = " Zoe", LastName = "Young " },
+            new PersonSearchItem { PersonId = 32102, ParticipantId = 482, FirstName = "Alice", LastName = "West", FullName = "" },
+            new PersonSearchItem { PersonId = 32103, ParticipantId = 483, FirstName = "Mika", LastName = "Green", FullName = "   " },
+            new PersonSearchItem { PersonId = 32104, ParticipantId = 484, FirstName = "John", LastName = "Smith", FullName = " Smith, JA " },
+            new PersonSearchItem { PersonId = 32105, ParticipantId = 485, FirstName = "John", LastName = "Smith", FullName = "Smith, John" }
+        ]);
+
+        var result = await _orderService.GetReassignmentJudgesAsync(CancellationToken.None);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(new[] { 32101, 32102, 32103, 32104, 32105 }, result.Payload.Select(judge => judge.JudgeId));
+        Assert.Equal(new[] { "Zoe Young", "Alice West", "Mika Green", "Smith, JA", "Smith, John" },
+            result.Payload.Select(judge => judge.DisplayName));
+        Assert.All(result.Payload, judge => Assert.Null(judge.Email));
+        _reassignmentUsers.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ReassignmentJudgeOptions_CollapsesDisplayNameVariantsButExcludesAmbiguousParticipants()
+    {
+        _mockJudgeService.Setup(service => service.GetJudges(
+            It.Is<List<string>>(codes => MatchesReassignmentPositionCodes(codes)), null)).ReturnsAsync(
+        [
+            new PersonSearchItem { PersonId = 32101, ParticipantId = 481, FirstName = "John", LastName = "Smith", FullName = "Smith, JA" },
+            new PersonSearchItem { PersonId = 32101, ParticipantId = 481, FirstName = "John", LastName = "Smith", FullName = "Smith, John" },
+            new PersonSearchItem { PersonId = 32102, ParticipantId = 482, FirstName = "Jane", LastName = "West", FullName = "West, Jane" },
+            new PersonSearchItem { PersonId = 32102, ParticipantId = 483, FirstName = "Jane", LastName = "West", FullName = "West, Jane" }
+        ]);
+
+        var result = await _orderService.GetReassignmentJudgesAsync(CancellationToken.None);
+
+        Assert.True(result.Succeeded);
+        var judge = Assert.Single(result.Payload);
+        Assert.Equal(32101, judge.JudgeId);
+        Assert.Equal("Smith, JA", judge.DisplayName);
+        _reassignmentUsers.VerifyNoOtherCalls();
+    }
+
+    private void SetReassignmentJudges(Order order)
+    {
+        _mockOrderRepo.Setup(repo => repo.GetByIdAsync(order.Id)).ReturnsAsync(order);
+        _mockJudgeService.Setup(service => service.GetJudges(
+            It.Is<List<string>>(codes => MatchesReassignmentPositionCodes(codes)), null)).ReturnsAsync(
+        [
+            new PersonSearchItem { PersonId = 99, ParticipantId = 91, FirstName = "Original", LastName = "Judge" },
+            new PersonSearchItem { PersonId = 32101, ParticipantId = 481, FirstName = "New", LastName = "Judge", FullName = "Judge, New" },
+            new PersonSearchItem { PersonId = 32102, ParticipantId = 482, FirstName = "Final", LastName = "Judge" }
+        ]);
+    }
+
+    private static bool MatchesReassignmentPositionCodes(List<string> codes) =>
+        codes is not null && codes.SequenceEqual(
+        [
+            JudgeService.CHIEF_JUDGE,
+            JudgeService.ASSOC_CHIEF_JUDGE,
+            JudgeService.REGIONAL_ADMIN_JUDGE,
+            JudgeService.PUISNE_JUDGE,
+            JudgeService.SENIOR_JUDGE
+        ]);
+
+    [Theory]
+    [InlineData(OrderStatus.Pending, SubmitStatus.Pending, false, false)]
+    [InlineData(OrderStatus.Approved, SubmitStatus.Submitted, true, true)]
+    [InlineData(OrderStatus.Unapproved, SubmitStatus.Error, false, false)]
+    [InlineData(OrderStatus.OrderMade, null, true, false)]
+    public async Task AdministrativeDeletionDeletesOnlyTheRequestedOrderRegardlessOfState(
+        OrderStatus status, SubmitStatus? submitStatus, bool signed, bool previouslyReassigned)
+    {
+        const string administratorId = "abcdef0123456789abcdef02";
+        var order = new Order
+        {
+            Status = status,
+            SubmitStatus = submitStatus,
+            Signed = signed,
+            ProcessedDate = signed ? DateTime.UtcNow : null,
+            OriginalSentToPartId = previouslyReassigned ? 12 : null,
+            ReassignmentNotificationsSent = previouslyReassigned ? 1 : 0,
+            OrderRequest = previouslyReassigned ? new OrderRequest { Referral = new Referral() } : null,
+            SupportingDocumentData = [1, 2, 3]
+        };
+        var save = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _mockOrderRepo.Setup(repo => repo.GetByIdAsync(order.Id)).ReturnsAsync(order);
+        _mockOrderRepo.Setup(repo => repo.DeleteAsync(order)).Returns(save.Task);
+        _cache.Add(_orderService.CacheName, "cached");
+
+        var deletion = _orderService.DeleteAdminOrderAsync(order.Id.ToUpperInvariant(), administratorId, CancellationToken.None);
+
+        Assert.False(deletion.IsCompleted);
+        Assert.Equal("cached", _cache.Get<string>(_orderService.CacheName));
+        _mockLogger.VerifyNoOtherCalls();
+        save.SetResult();
+
+        Assert.True(await deletion);
+        Assert.Null(_cache.Get<string>(_orderService.CacheName));
+        _mockOrderRepo.Verify(repo => repo.GetByIdAsync(order.Id), Times.Once);
+        _mockOrderRepo.Verify(repo => repo.DeleteAsync(order), Times.Once);
+        _mockOrderRepo.VerifyNoOtherCalls();
+        _mockLogger.Verify(logger => logger.Log(LogLevel.Information, It.IsAny<EventId>(),
+            It.Is<It.IsAnyType>((state, _) => HasDeletionLogProperties(state, order.Id, administratorId)),
+            null, It.IsAny<Func<It.IsAnyType, Exception, string>>()), Times.Once);
+        _mockJudgeService.VerifyNoOtherCalls();
+        _reassignmentUsers.VerifyNoOtherCalls();
+        _reassignmentEmails.VerifyNoOtherCalls();
+        _mockJudicialClient.VerifyNoOtherCalls();
+        _mockBackgroundJobClient.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AdministrativeDeletionDoesNotLogSuccessOrInvalidateCacheWhenMissingOrFailed(bool exists)
+    {
+        var order = new Order();
+        _cache.Add(_orderService.CacheName, "cached");
+        _mockOrderRepo.Setup(repo => repo.GetByIdAsync(order.Id)).ReturnsAsync(exists ? order : null);
+        if (exists)
+        {
+            _mockOrderRepo.Setup(repo => repo.DeleteAsync(order)).ThrowsAsync(new DbUpdateException());
+            await Assert.ThrowsAsync<DbUpdateException>(() =>
+                _orderService.DeleteAdminOrderAsync(order.Id, "administrator", CancellationToken.None));
+        }
+        else
+        {
+            Assert.False(await _orderService.DeleteAdminOrderAsync(order.Id, "administrator", CancellationToken.None));
+        }
+
+        _mockOrderRepo.Verify(repo => repo.GetByIdAsync(order.Id), Times.Once);
+        _mockOrderRepo.Verify(repo => repo.DeleteAsync(order), exists ? Times.Once() : Times.Never());
+        _mockOrderRepo.VerifyNoOtherCalls();
+        _mockLogger.VerifyNoOtherCalls();
+        Assert.Equal("cached", _cache.Get<string>(_orderService.CacheName));
+    }
+
+    private static bool HasDeletionLogProperties(object state, string orderId, string administratorId) =>
+        state is IEnumerable<KeyValuePair<string, object>> properties
+        && properties.Contains(new("OrderId", orderId))
+        && properties.Contains(new("AdministratorId", administratorId));
+
     #region SubmitOrder Tests
 
     [Fact]
@@ -1542,7 +1987,9 @@ public class OrderServiceTests : ServiceTestBase
             new CsoTextSanitizer(),
             _mockAntiVirusService.Object,
             _orderSubmittedAckNotification,
-            _mockPdfPageEditor.Object);
+            _mockPdfPageEditor.Object,
+            _reassignmentUsers.Object,
+            _reassignmentEmails.Object);
 
         _mockOrderRepo
             .Setup(r => r.GetByIdAsync(It.IsAny<string>()))
@@ -1625,7 +2072,9 @@ public class OrderServiceTests : ServiceTestBase
             new CsoTextSanitizer(),
             _mockAntiVirusService.Object,
             _orderSubmittedAckNotification,
-            _mockPdfPageEditor.Object);
+            _mockPdfPageEditor.Object,
+            _reassignmentUsers.Object,
+            _reassignmentEmails.Object);
 
         _mockOrderRepo
             .Setup(r => r.GetByIdAsync(It.IsAny<string>()))
@@ -1697,7 +2146,9 @@ public class OrderServiceTests : ServiceTestBase
             new CsoTextSanitizer(),
             _mockAntiVirusService.Object,
             _orderSubmittedAckNotification,
-            _mockPdfPageEditor.Object);
+            _mockPdfPageEditor.Object,
+            _reassignmentUsers.Object,
+            _reassignmentEmails.Object);
 
         _mockOrderRepo
             .Setup(r => r.GetByIdAsync(It.IsAny<string>()))

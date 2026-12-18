@@ -8,9 +8,13 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using CsvHelper;
+using Mapster;
+using MapsterMapper;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Moq;
 using PCSSCommon.Models;
+using Scv.Api.Infrastructure.Mappings;
 using Scv.Api.Models;
 using Scv.Api.Services;
 using Scv.Core.Helpers;
@@ -26,13 +30,218 @@ public sealed class OrderReportingServiceTests
     private readonly Mock<IOrderQueryRepository> _repository = new();
     private readonly Mock<IJudgeService> _judges = new();
     private readonly Mock<ILogger<OrderReportingService>> _logger = new();
+    private readonly IConfiguration _configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();
     private readonly OrderReportingService _service;
 
     public OrderReportingServiceTests()
     {
-        _service = new OrderReportingService(_repository.Object, _judges.Object, _logger.Object);
+        var config = new TypeAdapterConfig();
+        OrderMapping.Register(config);
+        _service = new OrderReportingService(_repository.Object, _judges.Object, new Mapper(config), _logger.Object,
+            _configuration);
         _judges.Setup(judges => judges.GetJudges(null, null)).ReturnsAsync(Array.Empty<PersonSearchItem>());
         SetupSearch().ReturnsAsync(new OrderSearchPage([], 0));
+    }
+
+    [Fact]
+    public async Task DetailsMapAllFieldsAndUseThePcssNameForTheAssignedJudge()
+    {
+        var received = new DateTimeOffset(2026, 12, 16, 7, 0, 0, TimeSpan.Zero);
+        var updated = received.AddMinutes(10);
+        var processed = updated.AddMinutes(15);
+        var record = Row(52, "Stored name") with
+        {
+            PackageNumber = 0,
+            OrderTypeCode = "PFM",
+            PriorityCode = "OTHR",
+            Status = (OrderStatus)99,
+            SubmitStatus = SubmitStatus.Pending,
+            Signed = false,
+            ReceivedUtc = received.DateTime,
+            UpdatedUtc = DateTime.SpecifyKind(updated.DateTime, DateTimeKind.Local),
+            ProcessedUtc = processed.UtcDateTime,
+            FileNumber = "REG-001",
+            StyleOfCause = "Smith v. Jones",
+            Location = "Victoria"
+        };
+        _repository.Setup(repository => repository.GetByIdAsync(OrderId, CancellationToken.None)).ReturnsAsync(record);
+        _judges.Setup(judges => judges.GetJudges(null, null)).ReturnsAsync(
+            [new PersonSearchItem { PersonId = 52, FullName = "Current judge" }]);
+
+        var details = await _service.GetOrderDetailsAsync(OrderId.ToUpperInvariant(), CancellationToken.None);
+
+        Assert.NotNull(details);
+        Assert.Equal(new OrderAdminDetailsResponse(
+            OrderId: OrderId,
+            PackageNumber: 0,
+            JudgeId: 52,
+            JudgeName: "Current judge",
+            OrderTypeCode: "PFM",
+            PriorityCode: "OTHR",
+            Status: (OrderStatus)99,
+            SubmitStatus: SubmitStatus.Pending,
+            Signed: false,
+            ReceivedUtc: received,
+            UpdatedUtc: updated,
+            ProcessedUtc: processed,
+            FileNumber: "REG-001",
+            StyleOfCause: "Smith v. Jones",
+            Location: "Victoria"), details);
+        Assert.Equal(TimeSpan.Zero, details.ReceivedUtc?.Offset);
+        Assert.Equal(TimeSpan.Zero, details.UpdatedUtc?.Offset);
+        Assert.Equal(TimeSpan.Zero, details.ProcessedUtc?.Offset);
+        _repository.Verify(repository => repository.GetByIdAsync(OrderId, CancellationToken.None), Times.Once);
+        _repository.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task DetailsPreservesNullableFieldsAndUsesThePersistedNameWhenPcssFails()
+    {
+        _repository.Setup(repository => repository.GetByIdAsync(OrderId, CancellationToken.None))
+            .ReturnsAsync(Row(52, "Stored name"));
+        _judges.Setup(judges => judges.GetJudges(null, null)).ThrowsAsync(new TimeoutException());
+
+        var details = await _service.GetOrderDetailsAsync(OrderId, CancellationToken.None);
+
+        Assert.Equal(new OrderAdminDetailsResponse(
+            OrderId: OrderId,
+            PackageNumber: null,
+            JudgeId: 52,
+            JudgeName: "Stored name",
+            OrderTypeCode: null,
+            PriorityCode: null,
+            Status: null,
+            SubmitStatus: null,
+            Signed: null,
+            ReceivedUtc: null,
+            UpdatedUtc: null,
+            ProcessedUtc: null,
+            FileNumber: null,
+            StyleOfCause: null,
+            Location: null), details);
+    }
+
+    [Theory]
+    [InlineData("10", 0)]
+    [InlineData(null, null)]
+    public async Task DetailsRemainsAvailableWhenTheJudgeListingFails(string? threshold, int? expected)
+    {
+        _configuration["ORDER_REASSIGNMENT_THRESHOLD_DAYS"] = threshold;
+        _configuration["ORDER_MAX_REASSIGNMENT_NOTIFICATIONS"] = "1";
+        _repository.Setup(repository => repository.GetByIdAsync(OrderId, CancellationToken.None))
+            .ReturnsAsync(Row(52, "Stored name") with
+            {
+                Status = OrderStatus.Pending,
+                SubmitStatus = SubmitStatus.Pending,
+                ReceivedUtc = new DateTime(2000, 1, 1, 2, 0, 0, DateTimeKind.Utc)
+            });
+        _judges.Setup(judges => judges.GetJudges(null, null)).ThrowsAsync(new TimeoutException());
+
+        var details = await _service.GetOrderDetailsAsync(OrderId, CancellationToken.None);
+
+        Assert.NotNull(details);
+        Assert.Equal(expected, details.AutomaticReassignmentDaysRemaining);
+        Assert.Equal("Stored name", details.JudgeName);
+        _repository.Verify(repository => repository.GetByIdAsync(OrderId, CancellationToken.None), Times.Once);
+        _repository.VerifyNoOtherCalls();
+        _judges.Verify(judges => judges.GetJudges(null, null), Times.Once);
+        _judges.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(0, "10", "1", 0, null, 10)]
+    [InlineData(0, "10", "1", 1, null, null)]
+    [InlineData(5, "10", "1", 0, "OTHR", 5)]
+    [InlineData(8, "10", "1", 0, "CRTD", 2)]
+    [InlineData(9, "10", "1", 0, null, 1)]
+    [InlineData(10, "10", "1", 0, null, 0)]
+    [InlineData(11, "10", "1", 0, null, 0)]
+    [InlineData(4, "7", "3", 2, null, 3)]
+    [InlineData(4, "7", "3", 3, null, null)]
+    [InlineData(4, "7", "3", 4, null, null)]
+    public void AutomaticReassignmentUsesStoredCalendarDateAndConfiguredLimits(int ageInDays, string threshold,
+        string maximum, int notificationsSent, string? priority, int? expected)
+    {
+        _configuration["ORDER_REASSIGNMENT_THRESHOLD_DAYS"] = threshold;
+        _configuration["ORDER_MAX_REASSIGNMENT_NOTIFICATIONS"] = maximum;
+        var today = new DateTime(2026, 12, 16);
+        var record = Row(52, "Stored name") with
+        {
+            Status = OrderStatus.Pending,
+            SubmitStatus = SubmitStatus.Pending,
+            ReceivedUtc = DateTime.SpecifyKind(today.AddDays(-ageInDays).AddHours(2), DateTimeKind.Utc),
+            PriorityCode = priority,
+            ReassignmentNotificationsSent = notificationsSent
+        };
+
+        Assert.Equal(expected, _service.GetAutomaticReassignmentDaysRemaining(record, today));
+    }
+
+    [Theory]
+    [InlineData(null, "1", 0, null)]
+    [InlineData("", "1", 0, null)]
+    [InlineData("10", null, 0, null)]
+    [InlineData("10", "", 0, null)]
+    [InlineData(null, null, 0, null)]
+    [InlineData("invalid", "1", 0, 10)]
+    [InlineData("10", "invalid", 0, 10)]
+    [InlineData("10", "invalid", 1, null)]
+    [InlineData("invalid", "invalid", 0, 10)]
+    [InlineData(" ", "\t", 0, 10)]
+    public void AutomaticReassignmentRequiresNonEmptySettingsAndUsesFallbacksForNonNumericValues(
+        string? threshold, string? maximum, int notificationsSent, int? expected)
+    {
+        _configuration["ORDER_REASSIGNMENT_THRESHOLD_DAYS"] = threshold;
+        _configuration["ORDER_MAX_REASSIGNMENT_NOTIFICATIONS"] = maximum;
+        var today = new DateTime(2026, 12, 16);
+        var record = Row(52, "Stored name") with
+        {
+            Status = OrderStatus.Pending,
+            SubmitStatus = SubmitStatus.Pending,
+            ReceivedUtc = today,
+            ReassignmentNotificationsSent = notificationsSent
+        };
+
+        Assert.Equal(expected, _service.GetAutomaticReassignmentDaysRemaining(record, today));
+    }
+
+    [Theory]
+    [InlineData(OrderStatus.OrderMade, SubmitStatus.Pending, true)]
+    [InlineData(OrderStatus.Pending, SubmitStatus.Sending, true)]
+    [InlineData(OrderStatus.Pending, null, true)]
+    [InlineData(OrderStatus.Pending, SubmitStatus.Pending, false)]
+    public void AutomaticReassignmentRequiresPendingStatusesAndAKnownReceivedDate(
+        OrderStatus status, SubmitStatus? submitStatus, bool hasReceivedDate)
+    {
+        _configuration["ORDER_REASSIGNMENT_THRESHOLD_DAYS"] = "10";
+        _configuration["ORDER_MAX_REASSIGNMENT_NOTIFICATIONS"] = "1";
+        var today = new DateTime(2026, 12, 16);
+        var record = Row(52, "Stored name") with
+        {
+            Status = status,
+            SubmitStatus = submitStatus,
+            ReceivedUtc = hasReceivedDate ? today : null
+        };
+
+        Assert.Null(_service.GetAutomaticReassignmentDaysRemaining(record, today));
+    }
+
+    [Fact]
+    public async Task DetailsCanCancelWhileWaitingForTheJudgeListing()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var judges = new TaskCompletionSource<IEnumerable<PersonSearchItem>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _repository.Setup(repository => repository.GetByIdAsync(OrderId, cancellation.Token))
+            .ReturnsAsync(Row(52, "Stored name"));
+        _judges.Setup(service => service.GetJudges(null, null)).Returns(judges.Task);
+
+        var request = _service.GetOrderDetailsAsync(OrderId, cancellation.Token);
+        cancellation.Cancel();
+
+        var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
+        Assert.Equal(cancellation.Token, exception.CancellationToken);
+        judges.SetResult([]);
+        _judges.Verify(service => service.GetJudges(null, null), Times.Once);
     }
 
     [Fact]
@@ -53,16 +262,30 @@ public sealed class OrderReportingServiceTests
     {
         await _service.SearchAsync(new OrderSearchRequest
         {
-            OrderId = OrderId.ToUpperInvariant(), PackageNumber = 42, JudgeId = 0, OrderTypeCode = "pfm",
-            PriorityCode = OrderSearchRequest.NoPriority, Status = OrderStatus.Unapproved,
-            SubmitStatus = SubmitStatus.Pending, Signed = false, Page = 3, PageSize = 20,
-            SortField = OrderSearchSortField.SubmitStatus, Descending = false
+            OrderId = OrderId.ToUpperInvariant(),
+            PackageNumber = 42,
+            JudgeId = 0,
+            OrderTypeCode = "pfm",
+            PriorityCode = OrderSearchRequest.NoPriority,
+            Status = OrderStatus.Unapproved,
+            SubmitStatus = SubmitStatus.Pending,
+            Signed = false,
+            Page = 3,
+            PageSize = 20,
+            SortField = OrderSearchSortField.SubmitStatus,
+            Descending = false
         }, CancellationToken.None);
 
         var expected = new OrderSearchCriteria
         {
-            OrderId = OrderId, PackageNumber = 42, JudgeId = 0, OrderTypeCode = "PFM", PriorityCode = "",
-            Status = OrderStatus.Unapproved, SubmitStatus = SubmitStatus.Pending, Signed = false
+            OrderId = OrderId,
+            PackageNumber = 42,
+            JudgeId = 0,
+            OrderTypeCode = "PFM",
+            PriorityCode = "",
+            Status = OrderStatus.Unapproved,
+            SubmitStatus = SubmitStatus.Pending,
+            Signed = false
         };
         _repository.Verify(repository => repository.SearchAsync(expected, 40, 20, OrderSearchSortField.SubmitStatus,
             false, CancellationToken.None), Times.Once);
@@ -99,8 +322,13 @@ public sealed class OrderReportingServiceTests
         var exactLower = new DateTime(2026, 1, 12, 7, 0, 0, DateTimeKind.Utc);
         var lowerRecord = Row(1, "Persisted") with
         {
-            PackageNumber = 42, OrderTypeCode = "PSC", PriorityCode = "PRO", Status = OrderStatus.AwaitingDocumentation,
-            SubmitStatus = SubmitStatus.Sending, Signed = false, ReceivedUtc = exactLower
+            PackageNumber = 42,
+            OrderTypeCode = "PSC",
+            PriorityCode = "PRO",
+            Status = OrderStatus.AwaitingDocumentation,
+            SubmitStatus = SubmitStatus.Sending,
+            Signed = false,
+            ReceivedUtc = exactLower
         };
         SetupSearch().ReturnsAsync(new OrderSearchPage([lowerRecord, Row(null, null)], 75));
 
@@ -308,17 +536,30 @@ public sealed class OrderReportingServiceTests
         var style = "Émilie, \"Applicant\"\r\nand 李";
         var first = Row(7, "Persisted") with
         {
-            OrderId = "abcdef0123456789abcdef09", PackageNumber = 0, OrderTypeCode = "PSC", PriorityCode = "OTHR",
-            Status = OrderStatus.Unapproved, SubmitStatus = SubmitStatus.Pending, Signed = true, ReceivedUtc = received,
+            OrderId = "abcdef0123456789abcdef09",
+            PackageNumber = 0,
+            OrderTypeCode = "PSC",
+            PriorityCode = "OTHR",
+            Status = OrderStatus.Unapproved,
+            SubmitStatus = SubmitStatus.Pending,
+            Signed = true,
+            ReceivedUtc = received,
             UpdatedUtc = DateTime.SpecifyKind(received.AddHours(1), DateTimeKind.Unspecified),
             ProcessedUtc = DateTime.SpecifyKind(received.AddHours(2), DateTimeKind.Local),
-            FileNumber = "123456-1", StyleOfCause = style, Location = "Victoria"
+            FileNumber = "123456-1",
+            StyleOfCause = style,
+            Location = "Victoria"
         };
         var second = Row(8, "Historical name") with
         {
-            OrderId = "abcdef0123456789abcdef08", PackageNumber = 0, OrderTypeCode = "Legacy type",
-            PriorityCode = "Legacy priority", Status = (OrderStatus)(-1), SubmitStatus = (SubmitStatus)42,
-            Signed = false, ReceivedUtc = received
+            OrderId = "abcdef0123456789abcdef08",
+            PackageNumber = 0,
+            OrderTypeCode = "Legacy type",
+            PriorityCode = "Legacy priority",
+            Status = (OrderStatus)(-1),
+            SubmitStatus = (SubmitStatus)42,
+            Signed = false,
+            ReceivedUtc = received
         };
         _repository.Setup(repository => repository.ExportAsync(new OrderSearchCriteria(), CancellationToken.None))
             .Returns(new[] { first, second, Row(null, null) }.ToAsyncEnumerable());
@@ -330,7 +571,10 @@ public sealed class OrderReportingServiceTests
 
         using var stream = await _service.ExportAsync(new OrderSearchRequest
         {
-            Page = 3, PageSize = 1, SortField = OrderSearchSortField.PackageNumber, Descending = false
+            Page = 3,
+            PageSize = 1,
+            SortField = OrderSearchSortField.PackageNumber,
+            Descending = false
         }, CancellationToken.None);
 
         Assert.Equal(0, stream.Position);
@@ -369,7 +613,8 @@ public sealed class OrderReportingServiceTests
         SubmitStatus[] submitStatuses = Enum.GetValues<SubmitStatus>();
         var records = statuses.Select((status, index) => Row(null, null) with
         {
-            Status = status, SubmitStatus = submitStatuses[index % submitStatuses.Length]
+            Status = status,
+            SubmitStatus = submitStatuses[index % submitStatuses.Length]
         });
         _repository.Setup(repository => repository.ExportAsync(new OrderSearchCriteria(), CancellationToken.None))
             .Returns(records.ToAsyncEnumerable());
@@ -401,8 +646,13 @@ public sealed class OrderReportingServiceTests
     {
         var record = Row(null, value) with
         {
-            PackageNumber = -1, Signed = false, OrderTypeCode = value, PriorityCode = value,
-            FileNumber = value, StyleOfCause = value, Location = value
+            PackageNumber = -1,
+            Signed = false,
+            OrderTypeCode = value,
+            PriorityCode = value,
+            FileNumber = value,
+            StyleOfCause = value,
+            Location = value
         };
         _repository.Setup(repository => repository.ExportAsync(new OrderSearchCriteria(), CancellationToken.None))
             .Returns(new[] { record }.ToAsyncEnumerable());

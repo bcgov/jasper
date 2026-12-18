@@ -1,5 +1,9 @@
 import { Order, OrderReview } from '@/types';
 import type {
+  OrderAdminDetailsResponse,
+  OrderReassignmentJudge,
+  OrderReassignmentRequest,
+  OrderReassignmentResponse,
   OrderSearchCriteria,
   OrderSearchJudgesResponse,
   OrderSearchPageOptions,
@@ -32,6 +36,50 @@ export class OrderService extends ServiceBase {
   getOrder(orderId: string, judgeId: number | null): Promise<Order> {
     return this.httpService.get<Order>(
       `api/orders/${orderId}?judgeId=${judgeId ?? ''}`
+    );
+  }
+
+  getOrderAdminDetails(
+    orderId: string,
+    signal?: AbortSignal
+  ): Promise<OrderAdminDetailsResponse> {
+    return this.httpService.get<OrderAdminDetailsResponse>(
+      `${this.baseUrl}/admin/${encodeURIComponent(orderId)}`,
+      {},
+      { signal, suppressErrorNotification: true }
+    );
+  }
+
+  getOrderReassignmentJudges(
+    signal?: AbortSignal
+  ): Promise<OrderReassignmentJudge[]> {
+    return this.httpService.get<OrderReassignmentJudge[]>(
+      `${this.baseUrl}/admin/reassignment/judges`,
+      {},
+      { signal, suppressErrorNotification: true }
+    );
+  }
+
+  reassignOrder(
+    orderId: string,
+    request: OrderReassignmentRequest,
+    signal?: AbortSignal
+  ): Promise<OrderReassignmentResponse> {
+    return this.httpService.patch<OrderReassignmentResponse>(
+      `${this.baseUrl}/admin/${encodeURIComponent(orderId)}/assignment`,
+      request,
+      {},
+      'json',
+      { signal, suppressErrorNotification: true }
+    );
+  }
+
+  async deleteAdminOrder(orderId: string, signal?: AbortSignal): Promise<void> {
+    await this.httpService.delete<void>(
+      `${this.baseUrl}/admin/${encodeURIComponent(orderId)}`,
+      {},
+      'json',
+      { signal, suppressErrorNotification: true }
     );
   }
 

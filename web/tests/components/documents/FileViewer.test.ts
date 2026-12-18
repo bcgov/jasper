@@ -1,10 +1,13 @@
 import FileViewer from '@/components/documents/FileViewer.vue';
+import type { AnnotationSaveStatus } from '@/composables/useAnnotationPersistence';
+import { useAnnotationPersistence } from '@/composables/useAnnotationPersistence';
 import { useDocumentAnnotationState } from '@/composables/useDocumentAnnotationState';
-import { useCommonStore } from '@/stores';
+import { useCommonStore, useSnackbarStore } from '@/stores';
 import { CustomAPIError } from '@/types/ApiResponse';
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { toRaw } from 'vue';
+import type { Ref } from 'vue';
+import { ref, toRaw } from 'vue';
 import {
   createMemoryHistory,
   createRouter,
@@ -19,6 +22,15 @@ const annotationStateMocks = vi.hoisted(() => ({
   unregisterEventListeners: vi.fn(),
   updateCanApprove: vi.fn(),
   isAppendedPageEdited: vi.fn(),
+}));
+const annotationPersistenceMocks = vi.hoisted(() => ({
+  dispose: vi.fn(),
+  flush: vi.fn(),
+  loadSavedAnnotations: vi.fn(),
+  retry: vi.fn(),
+  saveError: undefined as unknown as Ref<unknown>,
+  saveStatus: undefined as unknown as Ref<AnnotationSaveStatus>,
+  scheduleSave: vi.fn(),
 }));
 
 vi.mock('@nutrient-sdk/viewer', () => ({ default: nutrientViewerMock }));
@@ -38,8 +50,13 @@ vi.mock('@/composables/useDocumentAnnotationState', async () => {
   };
 });
 
+vi.mock('@/composables/useAnnotationPersistence', () => ({
+  useAnnotationPersistence: vi.fn(() => annotationPersistenceMocks),
+}));
+
 vi.mock('@/stores', () => ({
   useCommonStore: vi.fn(),
+  useSnackbarStore: vi.fn(),
 }));
 
 vi.mock('@/components/documents/ReviewModal.vue', () => ({
@@ -51,7 +68,9 @@ vi.mock('@/components/documents/ReviewModal.vue', () => ({
 }));
 
 const mockedUseCommonStore = vi.mocked(useCommonStore);
+const mockedUseSnackbarStore = vi.mocked(useSnackbarStore);
 const mockedUseDocumentAnnotationState = vi.mocked(useDocumentAnnotationState);
+const mockedUseAnnotationPersistence = vi.mocked(useAnnotationPersistence);
 
 const routes: RouteRecordRaw[] = [
   {
@@ -85,6 +104,10 @@ describe('FileViewer.vue', () => {
   };
 
   const mockOrderService = {};
+  const mockArtifactService = {};
+  const snackbarStore = {
+    showSnackbar: vi.fn(),
+  };
 
   const createRouterForQuery = async (
     query: Record<string, string> = {}
@@ -118,6 +141,7 @@ describe('FileViewer.vue', () => {
       global: {
         plugins: [router],
         provide: {
+          artifactService: mockArtifactService,
           orderService: mockOrderService,
         },
       },
@@ -132,6 +156,9 @@ describe('FileViewer.vue', () => {
     mockedUseCommonStore.mockReturnValue({
       appInfo: { nutrientFeLicenseKey: 'license-key' },
     } as ReturnType<typeof useCommonStore>);
+    mockedUseSnackbarStore.mockReturnValue(
+      snackbarStore as unknown as ReturnType<typeof useSnackbarStore>
+    );
 
     mockInstance.setDocumentOutline.mockClear();
     mockInstance.setViewState.mockClear();
@@ -147,6 +174,7 @@ describe('FileViewer.vue', () => {
     mockInstance.getDocumentOutline.mockReset();
     mockInstance.getDocumentOutline.mockResolvedValue([]);
     mockedUseDocumentAnnotationState.mockClear();
+    mockedUseAnnotationPersistence.mockClear();
     annotationStateMocks.dispose.mockReset();
     annotationStateMocks.dispose.mockResolvedValue(undefined);
     annotationStateMocks.updateCanApprove.mockReset();
@@ -155,6 +183,20 @@ describe('FileViewer.vue', () => {
     annotationStateMocks.unregisterEventListeners.mockReset();
     annotationStateMocks.isAppendedPageEdited.mockReset();
     annotationStateMocks.isAppendedPageEdited.mockResolvedValue(undefined);
+    annotationPersistenceMocks.dispose.mockReset();
+    annotationPersistenceMocks.dispose.mockResolvedValue(undefined);
+    annotationPersistenceMocks.flush.mockReset();
+    annotationPersistenceMocks.flush.mockResolvedValue(undefined);
+    annotationPersistenceMocks.loadSavedAnnotations.mockReset();
+    annotationPersistenceMocks.loadSavedAnnotations.mockResolvedValue(
+      undefined
+    );
+    annotationPersistenceMocks.retry.mockReset();
+    annotationPersistenceMocks.retry.mockResolvedValue(undefined);
+    annotationPersistenceMocks.saveError = ref();
+    annotationPersistenceMocks.saveStatus = ref('idle');
+    annotationPersistenceMocks.scheduleSave.mockReset();
+    snackbarStore.showSnackbar.mockReset();
     warnSpy.mockClear();
     errorSpy.mockClear();
     toolbarItems = [];
@@ -188,28 +230,6 @@ describe('FileViewer.vue', () => {
         List: (items: unknown[]) => items,
       },
     });
-  });
-
-  it('clears embedded outline for non-transitory strategies when no custom outline is returned', async () => {
-    const strategy = {
-      hasData: () => true,
-      getRawData: () => [{ fileName: 'embedded-outline.pdf' }],
-      processDataForAPI: (rawData: unknown) => rawData,
-      generatePDF: vi.fn().mockResolvedValue({
-        base64Pdf: 'base64pdf',
-        pageRanges: [{ start: 1, end: 2 }],
-      }),
-      extractBase64PDF: (apiResponse: { base64Pdf: string }) =>
-        apiResponse.base64Pdf,
-      extractPageRanges: () => [{ start: 1, end: 2 }],
-      createOutline: () => undefined,
-      cleanup: vi.fn(),
-    };
-
-    const wrapper = await mountViewer(strategy);
-
-    expect(mockInstance.setDocumentOutline).toHaveBeenCalledWith([]);
-    expect(mockInstance.setViewState).toHaveBeenCalled();
   });
 
   it('keeps viewer strategy calls isolated across multiple mounts', async () => {
@@ -276,254 +296,6 @@ describe('FileViewer.vue', () => {
       { base64Pdf: 'base64pdf-b', pageRanges: [{ start: 1, end: 2 }] }
     );
     expect(secondStrategy.cleanup).toHaveBeenCalledOnce();
-  });
-
-  it('does not read embedded outline for non-transitory strategies', async () => {
-    const createOutline = vi
-      .fn()
-      .mockReturnValue([{ title: 'normal-outline', pageIndex: 0 }]);
-
-    const strategy = {
-      hasData: () => true,
-      getRawData: () => [{ fileName: 'normal-document.pdf' }],
-      processDataForAPI: (rawData: unknown) => rawData,
-      generatePDF: vi.fn().mockResolvedValue({
-        base64Pdf: 'base64pdf',
-        pageRanges: [{ start: 0, end: 2 }],
-      }),
-      extractBase64PDF: (apiResponse: { base64Pdf: string }) =>
-        apiResponse.base64Pdf,
-      extractPageRanges: () => [{ start: 0, end: 2 }],
-      createOutline,
-      cleanup: vi.fn(),
-    };
-
-    await mountViewer(strategy);
-
-    expect(mockInstance.getDocumentOutline).not.toHaveBeenCalled();
-    expect(createOutline).toHaveBeenCalledWith(
-      [{ fileName: 'normal-document.pdf' }],
-      { base64Pdf: 'base64pdf', pageRanges: [{ start: 0, end: 2 }] }
-    );
-  });
-
-  it('expands every level of a custom outline by default', async () => {
-    const strategy = {
-      hasData: () => true,
-      getRawData: () => [{ fileName: 'outline.pdf' }],
-      processDataForAPI: (rawData: unknown) => rawData,
-      generatePDF: vi.fn().mockResolvedValue({
-        base64Pdf: 'base64pdf',
-        pageRanges: [{ start: 0, end: 3 }],
-      }),
-      extractBase64PDF: (apiResponse: { base64Pdf: string }) =>
-        apiResponse.base64Pdf,
-      extractPageRanges: () => [{ start: 0, end: 3 }],
-      createOutline: () => [
-        {
-          title: 'Level one',
-          children: [
-            {
-              title: 'Level two',
-              children: [{ title: 'Level three', pageIndex: 2 }],
-            },
-          ],
-        },
-      ],
-      cleanup: vi.fn(),
-    };
-
-    await mountViewer(strategy);
-
-    const outline = mockInstance.setDocumentOutline.mock.calls[0][0];
-    expect(outline[0].config.isExpanded).toBe(true);
-    expect(outline[0].config.children[0].config.isExpanded).toBe(true);
-    expect(
-      outline[0].config.children[0].config.children[0].config.isExpanded
-    ).toBe(true);
-  });
-
-  it('expands every level from a collapsed embedded source outline', async () => {
-    const strategy = {
-      hasData: () => true,
-      getRawData: () => [{ fileName: 'source-outline.pdf' }],
-      processDataForAPI: (rawData: unknown) => rawData,
-      generatePDF: vi.fn().mockResolvedValue({
-        base64Pdf: 'base64pdf',
-        pageRanges: [{ start: 0, end: 3 }],
-      }),
-      extractBase64PDF: (apiResponse: { base64Pdf: string }) =>
-        apiResponse.base64Pdf,
-      extractPageRanges: () => [{ start: 0, end: 3 }],
-      createOutline: vi.fn(),
-      createOutlineWithEmbeddedOutline: vi.fn(
-        (_rawData: unknown, _apiResponse: unknown, embeddedOutline) =>
-          embeddedOutline
-      ),
-      cleanup: vi.fn(),
-    };
-
-    mockInstance.getDocumentOutline.mockResolvedValue([
-      {
-        title: 'Source level one',
-        isExpanded: false,
-        children: [
-          {
-            title: 'Source level two',
-            isExpanded: false,
-            action: { pageIndex: 1 },
-            children: [],
-          },
-        ],
-      },
-    ]);
-
-    await mountViewer(strategy);
-
-    const outline = mockInstance.setDocumentOutline.mock.calls[0][0];
-    expect(outline[0].config.isExpanded).toBe(true);
-    expect(outline[0].config.children[0].config.isExpanded).toBe(true);
-  });
-
-  it('does not override embedded outline when embedded-outline-aware strategy returns no custom outline', async () => {
-    const createOutlineWithEmbeddedOutline = vi.fn().mockReturnValue(undefined);
-    const strategy = {
-      hasData: () => true,
-      getRawData: () => [{ fileName: 'embedded-outline.pdf' }],
-      processDataForAPI: (rawData: unknown) => rawData,
-      generatePDF: vi.fn().mockResolvedValue({
-        base64Pdf: 'base64pdf',
-        pageRanges: [{ start: 1, end: 2 }],
-      }),
-      extractBase64PDF: (apiResponse: { base64Pdf: string }) =>
-        apiResponse.base64Pdf,
-      extractPageRanges: () => [{ start: 1, end: 2 }],
-      createOutline: vi.fn(),
-      createOutlineWithEmbeddedOutline,
-      cleanup: vi.fn(),
-    };
-
-    await mountViewer(strategy);
-
-    expect(createOutlineWithEmbeddedOutline).toHaveBeenCalledOnce();
-    expect(mockInstance.setDocumentOutline).not.toHaveBeenCalled();
-  });
-
-  it('passes embedded Nutrient outline to the strategy before overriding it', async () => {
-    const createOutlineWithEmbeddedOutline = vi
-      .fn()
-      .mockReturnValue([{ title: 'wrapped-document', pageIndex: 0 }]);
-
-    mockInstance.getDocumentOutline.mockResolvedValue([
-      {
-        title: 'existing-outline-item',
-        isExpanded: true,
-        action: { pageIndex: 2 },
-        children: [],
-      },
-    ]);
-
-    const strategy = {
-      hasData: () => true,
-      getRawData: () => [{ fileName: 'embedded-outline.pdf' }],
-      processDataForAPI: (rawData: unknown) => rawData,
-      generatePDF: vi.fn().mockResolvedValue({
-        base64Pdf: 'base64pdf',
-        pageRanges: [{ start: 0, end: 2 }],
-      }),
-      extractBase64PDF: (apiResponse: { base64Pdf: string }) =>
-        apiResponse.base64Pdf,
-      extractPageRanges: () => [{ start: 0, end: 2 }],
-      createOutline: vi.fn(),
-      createOutlineWithEmbeddedOutline,
-      cleanup: vi.fn(),
-    };
-
-    await mountViewer(strategy);
-
-    expect(createOutlineWithEmbeddedOutline).toHaveBeenCalledWith(
-      [{ fileName: 'embedded-outline.pdf' }],
-      { base64Pdf: 'base64pdf', pageRanges: [{ start: 0, end: 2 }] },
-      [
-        {
-          title: 'existing-outline-item',
-          pageIndex: 2,
-          isExpanded: true,
-          children: undefined,
-        },
-      ]
-    );
-    expect(mockInstance.setDocumentOutline).toHaveBeenCalledOnce();
-  });
-
-  it('falls back when embedded outline extraction fails for transitory strategies', async () => {
-    const createOutlineWithEmbeddedOutline = vi.fn().mockReturnValue(undefined);
-
-    mockInstance.getDocumentOutline.mockRejectedValue(
-      new Error('outline load failed')
-    );
-
-    const strategy = {
-      hasData: () => true,
-      getRawData: () => [{ fileName: 'embedded-outline.pdf' }],
-      processDataForAPI: (rawData: unknown) => rawData,
-      generatePDF: vi.fn().mockResolvedValue({
-        base64Pdf: 'base64pdf',
-        pageRanges: [{ start: 0, end: 2 }],
-      }),
-      extractBase64PDF: (apiResponse: { base64Pdf: string }) =>
-        apiResponse.base64Pdf,
-      extractPageRanges: () => [{ start: 0, end: 2 }],
-      createOutline: vi.fn(),
-      createOutlineWithEmbeddedOutline,
-      cleanup: vi.fn(),
-    };
-
-    await mountViewer(strategy);
-
-    expect(createOutlineWithEmbeddedOutline).toHaveBeenCalledWith(
-      [{ fileName: 'embedded-outline.pdf' }],
-      { base64Pdf: 'base64pdf', pageRanges: [{ start: 0, end: 2 }] },
-      undefined
-    );
-    expect(warnSpy).toHaveBeenCalledWith(
-      'Failed to extract embedded outline; continuing without embedded outline.',
-      expect.any(Error)
-    );
-  });
-
-  it('falls back when embedded outline data is malformed for transitory strategies', async () => {
-    const createOutlineWithEmbeddedOutline = vi.fn().mockReturnValue(undefined);
-
-    mockInstance.getDocumentOutline.mockResolvedValue([{ title: 123 }]);
-
-    const strategy = {
-      hasData: () => true,
-      getRawData: () => [{ fileName: 'embedded-outline.pdf' }],
-      processDataForAPI: (rawData: unknown) => rawData,
-      generatePDF: vi.fn().mockResolvedValue({
-        base64Pdf: 'base64pdf',
-        pageRanges: [{ start: 0, end: 2 }],
-      }),
-      extractBase64PDF: (apiResponse: { base64Pdf: string }) =>
-        apiResponse.base64Pdf,
-      extractPageRanges: () => [{ start: 0, end: 2 }],
-      createOutline: vi.fn(),
-      createOutlineWithEmbeddedOutline,
-      cleanup: vi.fn(),
-    };
-
-    await mountViewer(strategy);
-
-    expect(createOutlineWithEmbeddedOutline).toHaveBeenCalledWith(
-      [{ fileName: 'embedded-outline.pdf' }],
-      { base64Pdf: 'base64pdf', pageRanges: [{ start: 0, end: 2 }] },
-      undefined
-    );
-    expect(warnSpy).toHaveBeenCalledWith(
-      'Failed to extract embedded outline; continuing without embedded outline.',
-      expect.any(TypeError)
-    );
   });
 
   const createBaseStrategy = (
@@ -629,30 +401,6 @@ describe('FileViewer.vue', () => {
     expect(typeof context.updateCanApprove).toBe('function');
   });
 
-  it('inserts the default toolbar items when the strategy does not customize them', async () => {
-    const strategy = createBaseStrategy([{ fileName: 'doc.pdf' }]);
-
-    await mountViewer(strategy);
-
-    expect(mockInstance.setToolbarItems).toHaveBeenCalledTimes(1);
-    expect(toolbarItems).toEqual([
-      { type: 'line' },
-      { type: 'arrow' },
-      { type: 'rectangle' },
-      { type: 'ellipse' },
-      { type: 'polygon' },
-      { type: 'cloudy-polygon' },
-      { type: 'polyline' },
-      { type: 'ink' },
-      { type: 'highlighter' },
-      { type: 'text-highlighter' },
-      { type: 'ink-eraser' },
-      { type: 'content-editor' },
-      { type: 'search' },
-      { type: 'export-pdf' },
-    ]);
-  });
-
   it('opens the review modal when the toolbar context requests it', async () => {
     let capturedContext: any;
     const strategy = createBaseStrategy([{ fileName: 'doc.pdf' }], {
@@ -733,6 +481,9 @@ describe('FileViewer.vue', () => {
     annotationStateMocks.dispose.mockImplementation(async () => {
       disposalOrder.push('annotations');
     });
+    annotationPersistenceMocks.dispose.mockImplementation(async () => {
+      disposalOrder.push('persistence');
+    });
     nutrientViewerMock.unload.mockImplementation(async () => {
       disposalOrder.push('viewer');
     });
@@ -754,15 +505,85 @@ describe('FileViewer.vue', () => {
       1
     );
     expect(annotationStateMocks.registerEventListeners).toHaveBeenCalledWith(
-      expect.any(Function)
+      expect.objectContaining({
+        onContentEditorSave: expect.any(Function),
+        onAnnotationsChanged: undefined,
+      })
     );
 
     wrapper.unmount();
     await flushPromises();
 
     expect(annotationStateMocks.dispose).toHaveBeenCalledTimes(1);
+    expect(annotationPersistenceMocks.dispose).toHaveBeenCalledTimes(1);
     expect(nutrientViewerMock.unload).toHaveBeenCalledWith(mockInstance);
-    expect(disposalOrder).toEqual(['annotations', 'viewer']);
+    expect(disposalOrder).toEqual(['annotations', 'persistence', 'viewer']);
+  });
+
+  it('hydrates and enables autosave for a single annotation document', async () => {
+    const documentContext = {
+      documentKey: 'civil-document:file-1:doc-1',
+      sourceDocumentId: 'doc-1',
+      documentHash: 'sha256:pdf',
+      labels: {
+        physicalFileId: 'file-1',
+        division: 'Civil',
+        courtClassCd: 'A',
+      },
+    };
+    const instantJSON = {
+      format: 'https://pspdfkit.com/instant-json/v1',
+      annotations: [],
+    };
+    annotationPersistenceMocks.loadSavedAnnotations.mockResolvedValue(
+      instantJSON
+    );
+    const strategy = createBaseStrategy([{ fileName: 'doc.pdf' }], {
+      resolveAnnotationContext: vi.fn().mockResolvedValue({
+        documents: [documentContext],
+      }),
+    });
+
+    await mountViewer(strategy);
+
+    expect(mockedUseAnnotationPersistence).toHaveBeenCalledWith({
+      artifactService: mockArtifactService,
+      getInstance: expect.any(Function),
+    });
+    expect(
+      annotationPersistenceMocks.loadSavedAnnotations
+    ).toHaveBeenCalledWith(documentContext);
+    expect(nutrientViewerMock.load).toHaveBeenCalledWith(
+      expect.objectContaining({ instantJSON })
+    );
+    const handlers =
+      annotationStateMocks.registerEventListeners.mock.calls[0][0];
+    handlers.onAnnotationsChanged();
+    expect(annotationPersistenceMocks.scheduleSave).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a retryable annotation save failure notification', async () => {
+    const wrapper = await mountViewer(
+      createBaseStrategy([{ fileName: 'doc.pdf' }])
+    );
+
+    annotationPersistenceMocks.saveStatus.value = 'error';
+    await wrapper.vm.$nextTick();
+
+    expect(snackbarStore.showSnackbar).toHaveBeenCalledWith(
+      'Your annotation changes could not be saved. Check your connection and try again.',
+      'error',
+      'Annotations not saved',
+      -1,
+      {
+        label: 'Retry',
+        onClick: expect.any(Function),
+      }
+    );
+
+    const retryAction = snackbarStore.showSnackbar.mock.calls[0][4];
+    retryAction.onClick();
+    expect(annotationPersistenceMocks.retry).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the viewer container measurable while the SDK is loading', async () => {

@@ -12,6 +12,11 @@ interface UseDocumentAnnotationStateOptions {
   hasContentEditorSave: () => boolean;
 }
 
+interface AnnotationEventHandlers {
+  onAnnotationsChanged?: () => void;
+  onContentEditorSave: () => void;
+}
+
 type DocumentChangeOperation = {
   type?: string;
 };
@@ -29,6 +34,7 @@ export function useDocumentAnnotationState({
   const canApprove = ref(false);
   const pendingOperations = new Set<DisposableAnnotationOperation>();
   let registeredInstance: Instance | undefined;
+  let annotationsChangedHandler: (() => void) | undefined;
   let contentEditorSaveHandler: (() => void) | undefined;
   let disposePromise: Promise<void> | undefined;
   let disposed = false;
@@ -127,7 +133,17 @@ export function useDocumentAnnotationState({
     }
   }
 
-  function registerEventListeners(onContentEditorSave: () => void): void {
+  function handleAnnotationsChanged(): void {
+    annotationsChangedHandler?.();
+    void updateCanApprove().catch((error) => {
+      console.error('Failed to inspect annotations after a change:', error);
+    });
+  }
+
+  function registerEventListeners({
+    onAnnotationsChanged,
+    onContentEditorSave,
+  }: AnnotationEventHandlers): void {
     if (disposed) {
       throw new Error('Cannot register annotation listeners after disposal.');
     }
@@ -136,11 +152,12 @@ export function useDocumentAnnotationState({
 
     unregisterEventListeners();
     registeredInstance = instance;
+    annotationsChangedHandler = onAnnotationsChanged;
     contentEditorSaveHandler = onContentEditorSave;
 
-    instance.addEventListener('annotations.create', updateCanApprove);
-    instance.addEventListener('annotations.update', updateCanApprove);
-    instance.addEventListener('annotations.delete', updateCanApprove);
+    instance.addEventListener('annotations.create', handleAnnotationsChanged);
+    instance.addEventListener('annotations.update', handleAnnotationsChanged);
+    instance.addEventListener('annotations.delete', handleAnnotationsChanged);
     instance.addEventListener('document.change', handleDocumentChange);
   }
 
@@ -151,15 +168,15 @@ export function useDocumentAnnotationState({
 
     registeredInstance.removeEventListener(
       'annotations.create',
-      updateCanApprove
+      handleAnnotationsChanged
     );
     registeredInstance.removeEventListener(
       'annotations.update',
-      updateCanApprove
+      handleAnnotationsChanged
     );
     registeredInstance.removeEventListener(
       'annotations.delete',
-      updateCanApprove
+      handleAnnotationsChanged
     );
     registeredInstance.removeEventListener(
       'document.change',
@@ -167,6 +184,7 @@ export function useDocumentAnnotationState({
     );
 
     registeredInstance = undefined;
+    annotationsChangedHandler = undefined;
     contentEditorSaveHandler = undefined;
   }
 

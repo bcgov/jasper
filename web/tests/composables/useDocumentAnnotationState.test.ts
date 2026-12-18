@@ -211,10 +211,14 @@ describe('useDocumentAnnotationState', () => {
 
   it('registers and removes stable annotation event handlers', () => {
     const onContentEditorSave = vi.fn();
+    const onAnnotationsChanged = vi.fn();
     const { registerEventListeners, unregisterEventListeners } =
       createSubject();
 
-    registerEventListeners(onContentEditorSave);
+    registerEventListeners({
+      onAnnotationsChanged,
+      onContentEditorSave,
+    });
 
     expect(addEventListener).toHaveBeenCalledTimes(4);
     expect(addEventListener).toHaveBeenCalledWith(
@@ -240,6 +244,11 @@ describe('useDocumentAnnotationState', () => {
     documentChangeHandler([{ type: 'contentEditorSave' }]);
 
     expect(onContentEditorSave).toHaveBeenCalledTimes(1);
+    const annotationChangeHandler = addEventListener.mock.calls.find(
+      ([eventName]) => eventName === 'annotations.create'
+    )?.[1] as () => void;
+    annotationChangeHandler();
+    expect(onAnnotationsChanged).toHaveBeenCalledTimes(1);
 
     unregisterEventListeners();
 
@@ -259,8 +268,8 @@ describe('useDocumentAnnotationState', () => {
     const secondHandler = vi.fn();
     const { registerEventListeners } = createSubject();
 
-    registerEventListeners(firstHandler);
-    registerEventListeners(secondHandler);
+    registerEventListeners({ onContentEditorSave: firstHandler });
+    registerEventListeners({ onContentEditorSave: secondHandler });
 
     expect(removeEventListener).toHaveBeenCalledTimes(4);
     expect(addEventListener).toHaveBeenCalledTimes(8);
@@ -273,7 +282,7 @@ describe('useDocumentAnnotationState', () => {
     };
     const { dispose, registerEventListeners, trackPendingOperation } =
       createSubject();
-    registerEventListeners(vi.fn());
+    registerEventListeners({ onContentEditorSave: vi.fn() });
     trackPendingOperation(pendingOperation);
     const stopTrackingCompletedOperation =
       trackPendingOperation(completedOperation);

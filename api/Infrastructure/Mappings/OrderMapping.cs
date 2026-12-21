@@ -37,6 +37,7 @@ public class OrderMapping : IRegister
         config.NewConfig<Order, OrderViewDto>()
             .Map(dest => dest.CourtFileNumber, src => src.OrderRequest.FullFileNo)
             .Map(dest => dest.PhysicalFileId, src => src.OrderRequest.PhysicalFileId)
+            .Map(dest => dest.Division, src => src.OrderRequest.CourtDivisionCd)
             .Map(dest => dest.CourtClass, src => src.OrderRequest.CourtClassCd)
             .Map(dest => dest.PackageId, src => src.OrderRequest.Referral.PackageId)
             .Map(dest => dest.PackageDocumentId, src => src.OrderRequest.Referral.ReferredDocumentId)

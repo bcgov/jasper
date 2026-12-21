@@ -7,6 +7,7 @@ public class OrderViewDto : BaseDto
     public string PackageName { get; set; } = string.Empty;
     public string ReceivedDate { get; set; }
     public string ProcessedDate { get; set; }
+    public string Division { get; set; }
     public string CourtClass { get; set; }
     public string CourtFileNumber { get; set; }
     public string StyleOfCause { get; set; }

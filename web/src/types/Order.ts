@@ -11,6 +11,7 @@ export interface Order {
   packageName: string;
   receivedDate: string;
   processedDate: string;
+  division: string;
   courtClass: string;
   courtFileNumber: string;
   styleOfCause: string;

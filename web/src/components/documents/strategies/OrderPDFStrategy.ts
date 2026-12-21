@@ -18,7 +18,7 @@ import {
   mdiFountainPenTip,
   mdiNotebookOutline,
 } from '@mdi/js';
-import { Instance, ToolbarItem } from '@nutrient-sdk/viewer';
+import type { Instance, ToolbarItem } from '@nutrient-sdk/viewer';
 import { inject, watch, WatchStopHandle } from 'vue';
 import { GeneratePdfResponse } from '../models/GeneratePdf';
 import {
@@ -153,7 +153,7 @@ export class OrderPDFStrategy extends FilePDFStrategy {
           documentSourceDate: document.request.data.date?.toISOString(),
           labels: {
             physicalFileId: scopeId,
-            division: document.request.data.courtDivisionCd,
+            division: this.currentOrder.division,
             courtClassCd: this.currentOrder.courtClass,
             documentId: sourceDocumentId,
             orderId: this.currentOrder.id,

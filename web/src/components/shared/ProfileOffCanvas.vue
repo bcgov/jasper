@@ -1,5 +1,10 @@
 <template>
-  <v-navigation-drawer v-model="model" location="right" temporary>
+  <v-navigation-drawer
+    v-model="model"
+    location="right"
+    temporary
+    class="profile-drawer"
+  >
     <v-list-item color="primary" rounded="shaped">
       <template v-slot:prepend>
         <v-icon :icon="mdiAccountCircle" size="35" />
@@ -105,7 +110,7 @@
     white-space: normal;
     word-break: break-word;
   }
-  .v-navigation-drawer__content {
+  .profile-drawer .v-navigation-drawer__content {
     flex: 1 1 0 !important;
     height: auto !important;
     min-height: 0 !important;

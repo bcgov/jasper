@@ -162,9 +162,9 @@
     </template>
     <template v-slot:[`item.actions`]="{ item }">
       <v-tooltip v-if="item.scheduleNoteTxt" location="start">
-        <template #activator="{ props }">
+        <template #activator="{ props: tooltipProps }">
           <v-btn
-            v-bind="props"
+            v-bind="tooltipProps"
             icon
             variant="text"
             density="compact"
@@ -236,6 +236,7 @@
     KeyValueInfo,
   } from '@/types/common';
   import { CourtListAppearance } from '@/types/courtlist';
+  import { NoteArtifact } from '@/types/UserArtifact';
   import { BinderRequest } from '@/types/DocumentBundleRequest';
   import { hoursMinsFormatter } from '@/utils/dateUtils';
   import {
@@ -254,6 +255,7 @@
     mdiTrashCanOutline,
   } from '@mdi/js';
   import { computed, ref } from 'vue';
+  import { getAppearanceKey } from './courtListNoteContext';
 
   const emit = defineEmits<{
     (e: 'open-notes', appearance: CourtListAppearance): void;
@@ -281,10 +283,7 @@
   const props = defineProps<{
     data: CourtListAppearance[];
     search: string;
-    notesByAppearanceId?: Record<
-      string,
-      { text: string; author: string; date: string }[]
-    >;
+    notesByAppearanceId?: Record<string, NoteArtifact[]>;
     highlightAppearanceId?: string | null;
     launcherHovered?: boolean;
   }>();
@@ -527,13 +526,13 @@
   };
 
   const getNoteCount = (appearance: CourtListAppearance) =>
-    props.notesByAppearanceId?.[appearance.appearanceId]?.length ?? 0;
+    props.notesByAppearanceId?.[getAppearanceKey(appearance)]?.length ?? 0;
 
   const isHighlighted = (appearanceId: string) =>
     props.highlightAppearanceId === appearanceId;
 
   const getRowProps = (row: { item: CourtListAppearance }) => ({
-    class: isHighlighted(row.item.appearanceId) ? 'note-related-row' : '',
+    class: isHighlighted(getAppearanceKey(row.item)) ? 'note-related-row' : '',
   });
 
   const openCourtLocation = (item: CourtListAppearance) => {
@@ -582,6 +581,10 @@
   }
 
   :deep(tbody tr:hover .notes-trigger--hidden-empty) {
+    opacity: 1;
+  }
+
+  :deep(tbody tr:focus-within .notes-trigger--hidden-empty) {
     opacity: 1;
   }
 

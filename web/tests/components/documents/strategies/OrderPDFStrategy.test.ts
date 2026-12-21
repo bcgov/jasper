@@ -169,7 +169,11 @@ const createMockContext = (
     ImageAnnotation as unknown as {
       new (config: Record<string, unknown>): { id: string };
     }
-  )({ id: 'annotation-id' });
+  )({
+    id: 'annotation-id',
+    pageIndex: 0,
+    boundingBox: { left: 10, top: 20, width: 100, height: 50 },
+  });
 
   return {
     instance: {
@@ -178,14 +182,23 @@ const createMockContext = (
       pageInfoForIndex: vi.fn().mockReturnValue({ width: 600, height: 800 }),
       create: vi.fn().mockResolvedValue([createdAnnotation]),
       setSelectedAnnotations: vi.fn(),
+      jumpToRect: vi.fn(),
+      setCustomOverlayItem: vi.fn(),
+      removeCustomOverlayItem: vi.fn(),
       contentDocument: { documentElement: document.createElement('html') },
     },
     nutrientViewer: {
       Annotations: {
         ImageAnnotation,
       },
+      CustomOverlayItem: vi.fn().mockImplementation(function (config) {
+        return { ...config };
+      }),
       Geometry: {
         Rect: vi.fn().mockImplementation(function (config) {
+          return { ...config };
+        }),
+        Point: vi.fn().mockImplementation(function (config) {
           return { ...config };
         }),
       },
@@ -796,6 +809,8 @@ describe('OrderPDFStrategy', () => {
       expect(context.instance.createAttachment).toHaveBeenCalledWith(blob);
       expect(context.instance.create).toHaveBeenCalled();
       expect(context.instance.setSelectedAnnotations).toHaveBeenCalled();
+      expect(context.instance.jumpToRect).toHaveBeenCalled();
+      expect(context.instance.setCustomOverlayItem).toHaveBeenCalled();
       expect(
         context.nutrientViewer.Annotations.ImageAnnotation
       ).toHaveBeenCalledWith(

@@ -18,7 +18,7 @@ import {
   mdiFountainPenTip,
   mdiNotebookOutline,
 } from '@mdi/js';
-import { Instance, ToolbarItem } from '@nutrient-sdk/viewer';
+import type { Annotation, Instance, ToolbarItem } from '@nutrient-sdk/viewer';
 import { inject, watch, WatchStopHandle } from 'vue';
 import { FilePDFStrategy } from './FilePDFStrategy';
 import { PDFViewerToolbarContext } from './PDFViewerTypes';
@@ -49,6 +49,8 @@ export class OrderPDFStrategy extends FilePDFStrategy {
   private static readonly ID_OPEN_INFORMATION = 'open-information';
   private static readonly ID_OPEN_DOCUMENT_REVIEW = 'open-document-review';
   private static readonly ID_OPEN_SUPPORTING_DOCS = 'open-supporting-documents';
+  private static readonly HIGHLIGHT_DURATION_MS = 2000;
+  private static readonly HIGHLIGHT_COLOR = '#4092c1';
   private static readonly ID_ADD_SIGNATURE = 'add-signature';
   private static readonly ID_ADD_INITIALS = 'add-initials';
 
@@ -403,6 +405,7 @@ export class OrderPDFStrategy extends FilePDFStrategy {
         instance.setSelectedAnnotations(
           nutrientViewer.Immutable.List([created.id])
         );
+        this.revealAnnotation(context, created);
       }
     } catch (error) {
       const errorMessage = `Failed to add ${description.toLowerCase()}`;
@@ -412,6 +415,58 @@ export class OrderPDFStrategy extends FilePDFStrategy {
         '❌ Error'
       );
       console.error(`${errorMessage}:`, error);
+    }
+  }
+
+  private revealAnnotation(
+    context: PDFViewerToolbarContext,
+    annotation: Annotation
+  ): void {
+    try {
+      const { instance, nutrientViewer } = context;
+      const { pageIndex, boundingBox } = annotation;
+
+      instance.jumpToRect(pageIndex, boundingBox);
+
+      const color = OrderPDFStrategy.HIGHLIGHT_COLOR;
+
+      const node = document.createElement('div');
+      node.style.cssText = [
+        `width:${boundingBox.width}px`,
+        `height:${boundingBox.height}px`,
+        'box-sizing:border-box',
+        `border:3px solid ${color}`,
+        'border-radius:4px',
+        'pointer-events:none',
+      ].join(';');
+      node.animate?.(
+        [
+          { boxShadow: `0 0 0 0 ${color}`, opacity: 1 },
+          { boxShadow: `0 0 16px 8px ${color}`, opacity: 0.4 },
+          { boxShadow: `0 0 0 0 ${color}`, opacity: 1 },
+        ],
+        { duration: OrderPDFStrategy.HIGHLIGHT_DURATION_MS }
+      );
+
+      const overlayId = `highlight-${annotation.id}`;
+      instance.setCustomOverlayItem(
+        new nutrientViewer.CustomOverlayItem({
+          id: overlayId,
+          node,
+          pageIndex,
+          position: new nutrientViewer.Geometry.Point({
+            x: boundingBox.left,
+            y: boundingBox.top,
+          }),
+          noRotate: false,
+        })
+      );
+      setTimeout(
+        () => instance.removeCustomOverlayItem(overlayId),
+        OrderPDFStrategy.HIGHLIGHT_DURATION_MS
+      );
+    } catch (error) {
+      console.error('Failed to highlight the added annotation:', error);
     }
   }
 

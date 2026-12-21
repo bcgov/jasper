@@ -221,6 +221,7 @@ namespace Scv.Api.Infrastructure
             services.AddScoped<ConstantSeeder>();
             services.AddScoped<RoleAliasSeeder>();
             services.AddScoped<AppDocumentSeeder>();
+            services.AddScoped<OrderTermTemplateSeeder>();
 
             services.AddHttpContextAccessor();
             services.AddScoped<ICurrentUser, CurrentUser>();
@@ -490,6 +491,7 @@ namespace Scv.Api.Infrastructure
                 services.AddScoped<IUserArtifactService, UserArtifactService>();
                 services.AddTransient<IQuickLinkService, QuickLinkService>();
                 services.AddTransient<IOrderService, OrderService>();
+                services.AddScoped<IOrderTermTemplateService, OrderTermTemplateService>();
                 services.AddTransient<IRecurringJob, SyncDocumentCategoriesJob>();
                 services.AddTransient<IRecurringJob, SyncAssignedCasesJob>();
                 services.AddTransient<SendOrderNotificationJob>();

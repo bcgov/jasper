@@ -19,6 +19,10 @@ For high level View API documentation refer to the diagram above. For details, r
 
 For backend API documentation refer to the Swagger API documentation page available at the `api/` endpoint of the running application. For example, if you are running the application locally in docker, the Swagger page can be found at https://localhost:8080/jasper/api/. Refer to [Running in Docker](#running-in-docker) section for details.
 
+`GET /api/order-term-templates` requires `USE_FAMILY_DESK_ORDER_EDITOR`, initially assigned only to the Developer role. The endpoint returns the original formatted terms in natural term-code order, with both availability dates inclusive in BC business time.
+
+Startup seeds `order_term_templates` only if it is empty; it does not repair or update a populated collection. For a first rollout against an empty collection, start a single API instance before scaling out: simultaneous startup seeders can both see an empty collection and insert the initial dataset.
+
 ### Sharing Code with the Court Viewer
 
 Refer to [Sharing Code Changes Between JASPER and the Court Viewer](./doc/sharing-changes-with-cv.md) for details on making the decision on when and how to share code between JASPER and the Court Viewer.

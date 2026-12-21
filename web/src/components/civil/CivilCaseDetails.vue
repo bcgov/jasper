@@ -10,11 +10,7 @@
       </v-col>
     </v-row>
     <v-container>
-      <v-skeleton-loader
-        class="my-0"
-        type="table"
-        :loading="loading"
-      >
+      <v-skeleton-loader class="my-0" type="table" :loading="loading">
         <v-card
           v-if="errorMessage && !details"
           style="min-height: 40px"

@@ -116,6 +116,14 @@ const routes: RouteRecordRaw[] = [
     name: 'DeskOrders',
     component: () => import('@/components/orders/Orders.vue'),
   },
+  {
+    path: '/order-search',
+    name: 'OrderSearch',
+    component: () => import('@/components/orders/OrderSearchView.vue'),
+    meta: {
+      requiredPermission: PERMISSIONS.SEARCH_ORDERS,
+    },
+  },
 ];
 
 const router = createRouter({

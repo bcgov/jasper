@@ -45,7 +45,15 @@ public class JasperDbContext(DbContextOptions<JasperDbContext> options) : DbCont
         modelBuilder.Entity<Case>(rj => rj.HasKey(r => r.Id));
         modelBuilder.Entity<Constant>(c => c.HasKey(c => c.Id));
         modelBuilder.Entity<QuickLink>(ql => ql.HasKey(q => q.Id));
-        modelBuilder.Entity<Order>(o => o.HasKey(o => o.Id));
+        modelBuilder.Entity<Order>(o =>
+        {
+            o.HasKey(order => order.Id);
+            o.HasIndex(order => new { order.Ent_Dtm, order.Id }).IsDescending(true, true);
+            o.HasIndex(order => new { order.JudgeId, order.Ent_Dtm, order.Id }).IsDescending(false, true, true);
+            o.OwnsOne(order => order.OrderRequest, request =>
+                request.OwnsOne(orderRequest => orderRequest.Referral, referral =>
+                    referral.HasIndex(value => value.PackageId)));
+        });
         modelBuilder.Entity<EmailTemplate>(o => o.HasKey(o => o.Id));
         modelBuilder.Entity<CourtLocation>(cl => cl.HasKey(cl => cl.Id));
         modelBuilder.Entity<UserArtifact>(ua =>

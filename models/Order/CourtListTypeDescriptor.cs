@@ -10,6 +10,14 @@ public static class CourtListTypeDescriptor
     public const string ORDER_DESCRIPTION = "Order";
     public const string DESK_ORDER_DESCRIPTION = "Desk Order";
 
+    public static IReadOnlyList<(string Code, string Description)> ReportingTypes { get; } =
+        Array.AsReadOnly<(string Code, string Description)>([
+            (FAMILY_COURT_LIST_TYPE, "Family Order"),
+            (PROVINCIAL_COURT_DESK_ORDER_FAMILY_LIST_TYPE, "Family Desk Order"),
+            (SMALL_CLAIMS_COURT_LIST_TYPE, "Small Claims Order"),
+            (PROVINCIAL_COURT_DESK_ORDER_SMALL_CLAIMS_TYPE, "Small Claims Desk Order")
+        ]);
+
     public static string Describe(string courtListType)
     {
         return courtListType switch

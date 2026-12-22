@@ -65,6 +65,8 @@ namespace Scv.Db.Models
 
         // Orders
         public const string VIEW_ORDERS_DASHBOARD = "VIEW_ORDERS_DASHBOARD";
+        public const string SEARCH_ORDERS = "SEARCH_ORDERS";
+        public const string EXPORT_ORDERS = "EXPORT_ORDERS";
 
         // Others
         public const string ACCESS_DARS = "ACCESS_DARS";
@@ -389,6 +391,20 @@ namespace Scv.Db.Models
                 Code = VIEW_ORDERS_DASHBOARD,
                 Name = "View Orders Dashboard",
                 Description = "Permissions to view the 'For Signing' and 'Applications' dashboards",
+                IsActive = true
+            },
+            new Permission
+            {
+                Code = SEARCH_ORDERS,
+                Name = "Search Orders",
+                Description = "Permissions to search administrative orders",
+                IsActive = true
+            },
+            new Permission
+            {
+                Code = EXPORT_ORDERS,
+                Name = "Export Orders",
+                Description = "Permissions to export administrative orders",
                 IsActive = true
             },
 

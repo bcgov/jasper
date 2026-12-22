@@ -67,6 +67,9 @@ namespace Scv.Db.Models
         public const string VIEW_ORDERS_DASHBOARD = "VIEW_ORDERS_DASHBOARD";
         public const string SEARCH_ORDERS = "SEARCH_ORDERS";
         public const string EXPORT_ORDERS = "EXPORT_ORDERS";
+        public const string VIEW_ORDER_ADMIN_DETAILS = "VIEW_ORDER_ADMIN_DETAILS";
+        public const string REASSIGN_ORDERS = "REASSIGN_ORDERS";
+        public const string DELETE_ORDERS = "DELETE_ORDERS";
 
         // Others
         public const string ACCESS_DARS = "ACCESS_DARS";
@@ -405,6 +408,27 @@ namespace Scv.Db.Models
                 Code = EXPORT_ORDERS,
                 Name = "Export Orders",
                 Description = "Permissions to export administrative orders",
+                IsActive = true
+            },
+            new Permission
+            {
+                Code = VIEW_ORDER_ADMIN_DETAILS,
+                Name = "View Order Administrative Details",
+                Description = "Permissions to view administrative order details",
+                IsActive = true
+            },
+            new Permission
+            {
+                Code = REASSIGN_ORDERS,
+                Name = "Reassign Orders",
+                Description = "Permissions to reassign orders",
+                IsActive = true
+            },
+            new Permission
+            {
+                Code = DELETE_ORDERS,
+                Name = "Delete Orders",
+                Description = "Permissions to delete orders",
                 IsActive = true
             },
 

@@ -124,6 +124,15 @@ const routes: RouteRecordRaw[] = [
       requiredPermission: PERMISSIONS.SEARCH_ORDERS,
     },
   },
+  {
+    path: '/order-search/:orderId',
+    name: 'OrderAdminDetails',
+    component: () => import('@/components/orders/OrderAdminDetailsView.vue'),
+    props: true,
+    meta: {
+      requiredPermission: PERMISSIONS.VIEW_ORDER_ADMIN_DETAILS,
+    },
+  },
 ];
 
 const router = createRouter({

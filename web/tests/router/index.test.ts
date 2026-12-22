@@ -5,6 +5,7 @@ type RouteResult = { path: string } | boolean | undefined;
 type RouteLike = {
   path: string;
   name: string;
+  props?: boolean;
   meta?: { requiredPermission?: string };
 };
 
@@ -217,6 +218,30 @@ describe('router/index', () => {
       path: '/request-access',
     });
   });
+
+  it.each([
+    { permissions: [PERMISSIONS.VIEW_ORDER_ADMIN_DETAILS], allowed: true },
+    { permissions: [PERMISSIONS.SEARCH_ORDERS], allowed: false },
+    { permissions: [PERMISSIONS.VIEW_ORDERS_DASHBOARD], allowed: false },
+    { permissions: [], allowed: false },
+  ])(
+    'authorizes direct order details navigation for $permissions',
+    async ({ permissions, allowed }) => {
+      mockStore.userInfo.permissions = permissions;
+      await loadRouter();
+      const route = routes.find(({ path }) => path === '/order-search/:orderId');
+
+      expect(route).toMatchObject({
+        name: 'OrderAdminDetails',
+        props: true,
+        meta: { requiredPermission: PERMISSIONS.VIEW_ORDER_ADMIN_DETAILS },
+      });
+      expect(await hooks.beforeEach?.(route!, {})).toEqual(
+        allowed ? true : { path: '/court-list' }
+      );
+      expect(initializeSessionSettings).toHaveBeenCalledOnce();
+    }
+  );
 
   it('allows navigation when store is already initialized', async () => {
     mockStore.isInitialized = true;

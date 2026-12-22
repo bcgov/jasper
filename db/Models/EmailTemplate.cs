@@ -11,6 +11,7 @@ public class EmailTemplate : EntityBase
     public const string JOB_FAILURE = "Job Failure";
     public const string ORDER_REMINDER = "Order Reminder";
     public const string ORDER_REASSIGNMENT = "Order Reassignment";
+    public const string ORDER_MANUAL_REASSIGNMENT = "Order Manual Reassignment";
     public const string ORDER_SUBMISSION_FAILED = "Order Submission Failed";
 
     public static readonly List<EmailTemplate> ALL_EMAIL_TEMPLATES =
@@ -55,6 +56,19 @@ public class EmailTemplate : EntityBase
             Body = @"Dear Judge {{ judge_name }},<br /><br />
                      The following order was received on {{ date_received }} and has not yet been completed. Please review and complete {{ location_name }} {{ case_file_number }} as soon as possible.<br /><br />
                      Please open JASPER to view the order. <br /><br />
+                     Regards,<br />
+                     JASPER Support Team<br /><br />
+                     <i>Please note: This is an automated message. Please do not reply directly to this email.</i>",
+            Cc = "{{ support_account }}"
+        },
+        new EmailTemplate
+        {
+            TemplateName = ORDER_MANUAL_REASSIGNMENT,
+            Subject = @"{{ if is_priority }}Priority Order ({{ priority_type_desc }}) {{ else }}Order{{ end }} {{ location_name }} {{ case_file_number }} has been manually assigned to you.",
+            Body = @"Dear Judge {{ judge_name }},<br /><br />
+                     The following order was manually assigned to you by an administrator{{ if administrator_name }} ({{ administrator_name }}){{ end }}.<br /><br />
+                     Please review and complete {{ location_name }} {{ case_file_number }} as soon as possible.<br /><br />
+                     Please open JASPER to view the order.<br /><br />
                      Regards,<br />
                      JASPER Support Team<br /><br />
                      <i>Please note: This is an automated message. Please do not reply directly to this email.</i>",

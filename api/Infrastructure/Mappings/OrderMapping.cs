@@ -2,6 +2,8 @@
 using System.Globalization;
 using CSOCommon.Models;
 using Mapster;
+using Scv.Api.Models;
+using Scv.Api.Services;
 using Scv.Db.Models;
 using Scv.Models.Order;
 using PCSSCommonConstants = PCSSCommon.Common.Constants;
@@ -12,6 +14,15 @@ public class OrderMapping : IRegister
 {
     public static void Register(TypeAdapterConfig config)
     {
+        config.NewConfig<OrderSearchRecord, OrderAdminDetailsResponse>()
+            .MapToConstructor(true)
+            // The reporting service supplies the resolved judge name and reassignment timeline.
+            .Map(dest => dest.JudgeName, _ => string.Empty)
+            .Ignore(dest => dest.AutomaticReassignmentDaysRemaining)
+            .Map(dest => dest.ReceivedUtc, src => OrderReportingService.ToReportTimestamp(src.ReceivedUtc))
+            .Map(dest => dest.UpdatedUtc, src => OrderReportingService.ToReportTimestamp(src.UpdatedUtc))
+            .Map(dest => dest.ProcessedUtc, src => OrderReportingService.ToReportTimestamp(src.ProcessedUtc));
+
         config.NewConfig<Order, OrderDto>()
             .Map(dest => dest.CreatedDate, src => src.Ent_Dtm)
             .Map(dest => dest.UpdatedDate, src => src.Upd_Dtm)

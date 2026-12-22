@@ -811,6 +811,16 @@ describe('OrderPDFStrategy', () => {
       expect(context.instance.setSelectedAnnotations).toHaveBeenCalled();
       expect(context.instance.jumpToRect).toHaveBeenCalled();
       expect(context.instance.setCustomOverlayItem).toHaveBeenCalled();
+      const rect = vi.mocked(context.nutrientViewer.Geometry.Rect).mock
+        .calls[0][0] as {
+        left: number;
+        top: number;
+        width: number;
+        height: number;
+      };
+      expect(rect.left + rect.width).toBeLessThanOrEqual(600);
+      expect(rect.left).toBeGreaterThan((600 - rect.width) / 2);
+      expect(rect.top).toBeGreaterThan((800 - rect.height) / 2);
       expect(
         context.nutrientViewer.Annotations.ImageAnnotation
       ).toHaveBeenCalledWith(

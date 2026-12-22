@@ -183,22 +183,14 @@ const createMockContext = (
       create: vi.fn().mockResolvedValue([createdAnnotation]),
       setSelectedAnnotations: vi.fn(),
       jumpToRect: vi.fn(),
-      setCustomOverlayItem: vi.fn(),
-      removeCustomOverlayItem: vi.fn(),
       contentDocument: { documentElement: document.createElement('html') },
     },
     nutrientViewer: {
       Annotations: {
         ImageAnnotation,
       },
-      CustomOverlayItem: vi.fn().mockImplementation(function (config) {
-        return { ...config };
-      }),
       Geometry: {
         Rect: vi.fn().mockImplementation(function (config) {
-          return { ...config };
-        }),
-        Point: vi.fn().mockImplementation(function (config) {
           return { ...config };
         }),
       },
@@ -810,7 +802,6 @@ describe('OrderPDFStrategy', () => {
       expect(context.instance.create).toHaveBeenCalled();
       expect(context.instance.setSelectedAnnotations).toHaveBeenCalled();
       expect(context.instance.jumpToRect).toHaveBeenCalled();
-      expect(context.instance.setCustomOverlayItem).toHaveBeenCalled();
       const rect = vi.mocked(context.nutrientViewer.Geometry.Rect).mock
         .calls[0][0] as {
         left: number;

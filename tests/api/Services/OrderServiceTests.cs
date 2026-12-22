@@ -16,23 +16,31 @@ using LazyCache;
 using LazyCache.Providers;
 using Mapster;
 using MapsterMapper;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Moq;
 using Newtonsoft.Json.Linq;
 using PCSSCommon.Models;
+using Scv.Api.Controllers;
 using Scv.Api.Documents;
 using Scv.Api.Documents.Extractors;
 using Scv.Api.Infrastructure.Mappings;
+using Scv.Api.Jobs;
 using Scv.Api.Services;
 using Scv.Api.SignalR.Notifications;
+using Scv.Api.Validators.Order;
+using Scv.Core.Helpers;
+using Scv.Core.Infrastructure.Authorization;
 using Scv.Db.Models;
 using Scv.Db.Repositories;
 using Scv.Models;
 using Scv.Models.Order;
 using Xunit;
+using CsoApiException = CSOCommon.Clients.JudicialServices.ApiException;
 
 namespace tests.api.Services;
 
@@ -52,6 +60,7 @@ public class OrderServiceTests : ServiceTestBase
     private readonly Mock<ICsoTextSanitizer> _mockCsoTextSanitizer;
     private readonly Mock<IAntiVirusService> _mockAntiVirusService;
     private readonly Mock<IPdfPageEditor> _mockPdfPageEditor;
+    private readonly Mock<IAuthorizationService> _mockAuthorizationService;
     private readonly Mock<INotificationService> _mockNotificationService;
     private readonly Mock<ILogger<OrderSubmittedAckNotification>> _mockOrderSubmittedAckLogger;
     private readonly OrderSubmittedAckNotification _orderSubmittedAckNotification;
@@ -92,6 +101,16 @@ public class OrderServiceTests : ServiceTestBase
             .Returns((string text) => text);
         _mockAntiVirusService = new Mock<IAntiVirusService>();
         _mockPdfPageEditor = new Mock<IPdfPageEditor>();
+        _mockAuthorizationService = new Mock<IAuthorizationService>();
+        _mockAuthorizationService
+            .Setup(s => s.AuthorizeAsync(It.IsAny<ClaimsPrincipal>(), It.IsAny<object>(), It.IsAny<IEnumerable<IAuthorizationRequirement>>()))
+            .Returns(async (ClaimsPrincipal user, object resource, IEnumerable<IAuthorizationRequirement> requirements) =>
+            {
+                var context = new AuthorizationHandlerContext(requirements, user, resource);
+                var handler = new PermissionHandler(Mock.Of<ILogger<PermissionHandler>>(), _mockHttpContextAccessor.Object);
+                await handler.HandleAsync(context);
+                return context.HasSucceeded ? AuthorizationResult.Success() : AuthorizationResult.Failed();
+            });
         _mockAntiVirusService
             .Setup(s => s.ScanAsync(It.IsAny<Stream>()))
             .ReturnsAsync((true, "File is clean."));
@@ -128,7 +147,8 @@ public class OrderServiceTests : ServiceTestBase
             _mockCsoTextSanitizer.Object,
             _mockAntiVirusService.Object,
             _orderSubmittedAckNotification,
-            _mockPdfPageEditor.Object);
+            _mockPdfPageEditor.Object,
+            _mockAuthorizationService.Object);
     }
 
     private static bool HasExpectedCommentJson(string json, string comments, string rejectionReasons, string directions, bool clerkToSign)
@@ -1196,6 +1216,288 @@ public class OrderServiceTests : ServiceTestBase
 
     #endregion
 
+    #region Structured Family Desk Order Tests
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StructuredReview_PersistsAsciiAndSubmitsIdenticalPayloadOnRetry(bool retryWithoutUser)
+    {
+        var order = SetupPendingDeskOrder();
+        order.DocumentData = [1];
+        order.SupportingDocumentData = [2];
+        UseRealSanitizer();
+        var review = new OrderReviewDto
+        {
+            Status = OrderStatus.OrderMade,
+            Comments = "Registry\u00A0“please” notify the applicant.",
+            DeskOrderDetails = new()
+            {
+                Reasons = "The court’s résumé — accepted.",
+                Directions = "Notify Dähdzįį.\r\n• Confirm receipt.",
+                OrderTerms = ["Plain ASCII term.", "The applicant shall provide:\r\n1. Returns.\n  * Prior year."],
+                IsClerkToSign = true
+            }
+        };
+
+        var result = await ReviewThroughController(order.Id, review);
+
+        Assert.IsType<NoContentResult>(result);
+        Assert.Equal(OrderStatus.OrderMade, order.Status);
+        Assert.Equal(SubmitStatus.Pending, order.SubmitStatus);
+        Assert.NotNull(order.ProcessedDate);
+        Assert.Empty(order.DocumentData);
+        Assert.Empty(order.SupportingDocumentData);
+        Assert.Equal("Registry \"please\" notify the applicant.", order.Comments);
+        Assert.Equal("The court's resume - accepted.", order.DeskOrderDetails!.ReasonsForRejection);
+        Assert.Equal("Notify Dahdzii.\n* Confirm receipt.", order.DeskOrderDetails.Directions);
+        Assert.True(order.DeskOrderDetails.IsClerkToSign);
+        Assert.Collection(order.DeskOrderDetails.OrderTerms,
+            term => Assert.Equal(("Plain ASCII term.", 1, 1), (term.Text, term.SequenceNumber, term.DisplaySortNumber)),
+            term => Assert.Equal(("The applicant shall provide:\n1. Returns.\n* Prior year.", 2, 2),
+                (term.Text, term.SequenceNumber, term.DisplaySortNumber)));
+        VerifySubmitJobs(order.Id, Times.Once());
+        _mockOrderRepo.Verify(r => r.UpdateAsync(order), Times.Once);
+        _mockNotificationService.Verify(n => n.NotifyUserWithAckAsync(
+            It.IsAny<string>(), It.IsAny<NotificationDto<OrderSubmittedAckNotificationPayload>>()), Times.Once);
+        _mockJudicialClient.VerifyNoOtherCalls();
+
+        if (retryWithoutUser)
+        {
+            _mockHttpContextAccessor.Setup(x => x.HttpContext).Returns((HttpContext)null);
+        }
+        else
+        {
+            SetupHttpContextWithJudge(order.JudgeId, active: true);
+        }
+
+        _mockOrderRepo.Setup(r => r.FindAsync(It.IsAny<Expression<Func<Order, bool>>>())).ReturnsAsync([order]);
+        var actions = new List<JudicialAction>();
+        const string privateResponse = "An echoed private term.";
+        _mockJudicialClient
+            .Setup(c => c.SaveJudicialActionAsync(
+                It.IsAny<Guid>(), order.OrderRequest.Referral.ReferredDocumentId!.Value, It.IsAny<JudicialAction>()))
+            .Callback<Guid, double, JudicialAction>((_, _, action) => actions.Add(action))
+            .Returns(() => actions.Count == 1
+                ? Task.FromException(new CsoApiException("Request failed", 400, privateResponse, null, null))
+                : Task.CompletedTask);
+        var job = new SubmitOrderJob(_orderService, Mock.Of<ILogger<SubmitOrderJob>>(),
+            Mock.Of<IEmailTemplateService>(MockBehavior.Strict), _mockConfiguration.Object);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => job.Execute(order.Id));
+
+        Assert.Equal(SubmitStatus.Error, order.SubmitStatus);
+        Assert.Equal(1, order.SubmitAttempts);
+        Assert.True(order.DeskOrderDetails!.IsClerkToSign);
+        Assert.Equal(2, order.DeskOrderDetails.OrderTerms.Count);
+        Assert.Equal("Registry \"please\" notify the applicant.", order.Comments);
+        Assert.DoesNotContain(_mockLogger.Invocations, call =>
+            call.Arguments.Any(arg => arg?.ToString()?.Contains(privateResponse, StringComparison.Ordinal) == true));
+
+        Assert.True((await _orderService.RetrySubmitOrderAsync(order.OrderRequest.Referral.PackageId!.Value, order.JudgeId)).Succeeded);
+        VerifySubmitJobs(order.Id, Times.Exactly(2));
+        await job.Execute(order.Id);
+        await job.Execute(order.Id);
+
+        Assert.Equal(2, actions.Count);
+        Assert.All(actions, action =>
+        {
+            Assert.Empty(action.Document);
+            Assert.Equal("ORDM", action.DecisionCode);
+            Assert.False(action.SignatureApplied);
+            Assert.Null(action.SignedDate);
+            Assert.Equal(order.ProcessedDate!.Value, action.ActionDate);
+            Assert.True(HasExpectedCommentJson(action.Comment, "Registry \"please\" notify the applicant.",
+                "The court's resume - accepted.", "Notify Dahdzii.\n* Confirm receipt.", true));
+            Assert.Equal(new[] { ("Plain ASCII term.", 1d, 1d), ("The applicant shall provide:\n1. Returns.\n* Prior year.", 2d, 2d) },
+                action.OrderTerms.Select(term => (term.Text, term.SequenceNumber, term.DisplaySortNumber)));
+        });
+        Assert.Equal(SubmitStatus.Submitted, order.SubmitStatus);
+        Assert.Equal(2, order.SubmitAttempts);
+        Assert.Null(order.DeskOrderDetails);
+        Assert.Null(order.Comments);
+        _mockAuthorizationService.Verify(s => s.AuthorizeAsync(
+            It.IsAny<ClaimsPrincipal>(), It.IsAny<object>(), It.IsAny<IEnumerable<IAuthorizationRequirement>>()), Times.Once);
+        _mockCsoTextSanitizer.Verify(s => s.Sanitize(It.IsAny<string>()), Times.Exactly(5));
+        _mockDeskOrderDetailsExtractor.VerifyNoOtherCalls();
+        _mockAntiVirusService.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task StructuredReview_AllowsCommentsOnlyAndSubmitsAnEmptyTermArray()
+    {
+        var order = SetupPendingDeskOrder();
+        UseRealSanitizer();
+
+        Assert.IsType<NoContentResult>(await ReviewThroughController(order.Id, new()
+        {
+            Status = OrderStatus.OrderMade,
+            Comments = "Registry only.",
+            DeskOrderDetails = new()
+        }));
+        Assert.True((await _orderService.SubmitOrder(order.Id)).Succeeded);
+
+        _mockJudicialClient.Verify(c => c.SaveJudicialActionAsync(It.IsAny<Guid>(), It.IsAny<double>(),
+            It.Is<JudicialAction>(action => action.OrderTerms.Count == 0
+                && HasExpectedCommentJson(action.Comment, "Registry only.", "", "", false))), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("missing permission", StatusCodes.Status403Forbidden)]
+    [InlineData("inactive", StatusCodes.Status403Forbidden)]
+    [InlineData("other judge", StatusCodes.Status500InternalServerError)]
+    [InlineData("processed", StatusCodes.Status400BadRequest)]
+    [InlineData("missing order", StatusCodes.Status404NotFound)]
+    [InlineData(CourtListTypeDescriptor.PROVINCIAL_COURT_DESK_ORDER_SMALL_CLAIMS_TYPE, StatusCodes.Status400BadRequest)]
+    [InlineData(CourtListTypeDescriptor.FAMILY_COURT_LIST_TYPE, StatusCodes.Status400BadRequest)]
+    [InlineData(CourtListTypeDescriptor.SMALL_CLAIMS_COURT_LIST_TYPE, StatusCodes.Status400BadRequest)]
+    [InlineData("unknown type", StatusCodes.Status400BadRequest)]
+    public async Task StructuredReview_RejectsIneligibleRequestsWithoutSideEffects(string scenario, int statusCode)
+    {
+        var order = SetupPendingDeskOrder();
+        switch (scenario)
+        {
+            case "missing permission":
+                SetupHttpContextWithJudge(order.JudgeId, active: true);
+                break;
+            case "inactive":
+                SetupHttpContextWithJudge(order.JudgeId, hasEditorPermission: true);
+                break;
+            case "other judge":
+                SetupHttpContextWithJudge(order.JudgeId + 1, active: true, hasEditorPermission: true);
+                break;
+            case "processed":
+                order.Status = OrderStatus.OrderMade;
+                break;
+            case "missing order":
+                _mockOrderRepo.Setup(r => r.GetByIdAsync(order.Id)).ReturnsAsync((Order)null);
+                break;
+            default:
+                order.OrderRequest.Referral.CourtListTypeCd = scenario;
+                break;
+        }
+
+        var result = await ReviewThroughController(order.Id, new() { Status = OrderStatus.OrderMade, DeskOrderDetails = new() });
+
+        Assert.Equal(statusCode, Assert.IsAssignableFrom<ObjectResult>(result).StatusCode);
+        AssertNoSubmissionSideEffects();
+        Assert.Null(order.DeskOrderDetails);
+        Assert.Null(order.ProcessedDate);
+    }
+
+    [Theory]
+    [InlineData("Comments for Registry", "\u0001unsafe")]
+    [InlineData("Reasons", "untransliterated\u00E9")]
+    [InlineData("Directions", "\u007Funsafe")]
+    [InlineData("Order term 2", "")]
+    public async Task StructuredReview_RejectsInvalidSanitizerOutputBeforePersistence(string field, string sanitized)
+    {
+        const string privateInput = "Private wording";
+        var order = SetupPendingDeskOrder();
+        UseRealSanitizer();
+        _mockCsoTextSanitizer.Setup(s => s.Sanitize(privateInput)).Returns(sanitized);
+        var review = new OrderReviewDto
+        {
+            Status = OrderStatus.OrderMade,
+            Comments = field == "Comments for Registry" ? privateInput : null,
+            DeskOrderDetails = new()
+            {
+                Reasons = field == "Reasons" ? privateInput : null,
+                Directions = field == "Directions" ? privateInput : null,
+                OrderTerms = field == "Order term 2" ? ["Valid.", privateInput] : []
+            }
+        };
+
+        var result = await ReviewThroughController(order.Id, review);
+
+        var error = JObject.FromObject(Assert.IsType<BadRequestObjectResult>(result).Value!)["error"]![0]!.Value<string>();
+        Assert.Equal($"{field} contains text that cannot be submitted to CSO.", error);
+        AssertNoSubmissionSideEffects();
+        Assert.Equal(OrderStatus.Pending, order.Status);
+        Assert.Null(order.ProcessedDate);
+    }
+
+    [Fact]
+    public async Task StructuredReview_RejectsConflictingRepresentationsBeforeServiceSideEffects()
+    {
+        var order = SetupPendingDeskOrder();
+        var result = await ReviewThroughController(order.Id, new()
+        {
+            Status = OrderStatus.OrderMade,
+            DocumentData = "signed document",
+            SupportingDocumentData = "supporting document",
+            DeskOrderDetails = new()
+        });
+
+        Assert.Equal(2, Assert.IsAssignableFrom<IEnumerable<string>>(Assert.IsType<BadRequestObjectResult>(result).Value).Count());
+        _mockOrderRepo.Verify(r => r.GetByIdAsync(It.IsAny<string>()), Times.Never);
+        AssertNoSubmissionSideEffects();
+    }
+
+    [Fact]
+    public async Task StructuredReview_DoesNotEnqueueOrAcknowledgeWhenPersistenceFails()
+    {
+        var order = SetupPendingDeskOrder();
+        UseRealSanitizer();
+        _mockOrderRepo.Setup(r => r.UpdateAsync(order)).ThrowsAsync(new InvalidOperationException("Persistence failed."));
+
+        var result = await ReviewThroughController(order.Id, new() { Status = OrderStatus.OrderMade, DeskOrderDetails = new() });
+
+        Assert.Equal(StatusCodes.Status500InternalServerError, Assert.IsType<ObjectResult>(result).StatusCode);
+        _mockOrderRepo.Verify(r => r.UpdateAsync(order), Times.Once);
+        _mockBackgroundJobClient.VerifyNoOtherCalls();
+        _mockNotificationService.VerifyNoOtherCalls();
+        _mockJudicialClient.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task SubmitStructuredDeskOrder_PreservesCleanupFailureBehavior()
+    {
+        var order = SetupPendingDeskOrder();
+        UseRealSanitizer();
+        Assert.IsType<NoContentResult>(await ReviewThroughController(order.Id, new() { Status = OrderStatus.OrderMade, DeskOrderDetails = new() }));
+        _mockOrderRepo.Setup(r => r.UpdateAsync(order)).ThrowsAsync(new InvalidOperationException("Cleanup failed."));
+
+        var result = await _orderService.SubmitOrder(order.Id);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("Error when updating data.", result.Errors);
+        _mockOrderRepo.Verify(r => r.UpdateAsync(order), Times.Exactly(2));
+        _mockJudicialClient.Verify(c => c.SaveJudicialActionAsync(It.IsAny<Guid>(), It.IsAny<double>(), It.IsAny<JudicialAction>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(CourtListTypeDescriptor.PROVINCIAL_COURT_DESK_ORDER_FAMILY_LIST_TYPE, false)]
+    [InlineData(CourtListTypeDescriptor.PROVINCIAL_COURT_DESK_ORDER_FAMILY_LIST_TYPE, true)]
+    [InlineData(CourtListTypeDescriptor.PROVINCIAL_COURT_DESK_ORDER_SMALL_CLAIMS_TYPE, true)]
+    public async Task ReviewDeskOrder_PreservesDocumentWorkflowsWithoutEditorPermission(string courtListType, bool signed)
+    {
+        var order = SetupPendingDeskOrder(courtListType);
+        SetupHttpContextWithJudge(order.JudgeId, active: true);
+        UseRealSanitizer();
+        _mockDeskOrderDetailsExtractor.Setup(e => e.Extract(It.IsAny<Stream>())).Returns(new DeskOrderDetailsDto());
+        byte[] pdf = [0x25, 0x50, 0x44, 0x46];
+        byte[] word = [0x50, 0x4B, 0x03, 0x04];
+        var review = new OrderReviewDto
+        {
+            Status = OrderStatus.OrderMade,
+            Signed = signed,
+            DocumentData = signed ? Convert.ToBase64String(pdf) : null,
+            SupportingDocumentData = signed ? null : Convert.ToBase64String(word)
+        };
+
+        Assert.IsType<NoContentResult>(await ReviewThroughController(order.Id, review));
+        Assert.True((await _orderService.SubmitOrder(order.Id)).Succeeded);
+
+        _mockAuthorizationService.VerifyNoOtherCalls();
+        _mockDeskOrderDetailsExtractor.Verify(e => e.Extract(It.IsAny<Stream>()), signed ? Times.Never() : Times.Once());
+        _mockJudicialClient.Verify(c => c.SaveJudicialActionAsync(It.IsAny<Guid>(), It.IsAny<double>(),
+            It.Is<JudicialAction>(action => action.SignatureApplied == signed
+                && (signed ? action.Document.SequenceEqual(pdf) : action.Document.Length == 0))), Times.Once);
+    }
+
+    #endregion
+
     #region SubmitOrder Tests
 
     [Fact]
@@ -1542,7 +1844,8 @@ public class OrderServiceTests : ServiceTestBase
             new CsoTextSanitizer(),
             _mockAntiVirusService.Object,
             _orderSubmittedAckNotification,
-            _mockPdfPageEditor.Object);
+            _mockPdfPageEditor.Object,
+            _mockAuthorizationService.Object);
 
         _mockOrderRepo
             .Setup(r => r.GetByIdAsync(It.IsAny<string>()))
@@ -1625,7 +1928,8 @@ public class OrderServiceTests : ServiceTestBase
             new CsoTextSanitizer(),
             _mockAntiVirusService.Object,
             _orderSubmittedAckNotification,
-            _mockPdfPageEditor.Object);
+            _mockPdfPageEditor.Object,
+            _mockAuthorizationService.Object);
 
         _mockOrderRepo
             .Setup(r => r.GetByIdAsync(It.IsAny<string>()))
@@ -1697,7 +2001,8 @@ public class OrderServiceTests : ServiceTestBase
             new CsoTextSanitizer(),
             _mockAntiVirusService.Object,
             _orderSubmittedAckNotification,
-            _mockPdfPageEditor.Object);
+            _mockPdfPageEditor.Object,
+            _mockAuthorizationService.Object);
 
         _mockOrderRepo
             .Setup(r => r.GetByIdAsync(It.IsAny<string>()))
@@ -1981,6 +2286,43 @@ public class OrderServiceTests : ServiceTestBase
 
     #region Helper Methods
 
+    private Order SetupPendingDeskOrder(string courtListType = CourtListTypeDescriptor.PROVINCIAL_COURT_DESK_ORDER_FAMILY_LIST_TYPE)
+    {
+        var order = CreateOrder();
+        order.OrderRequest.Referral.CourtListTypeCd = courtListType;
+        order.OrderRequest.Referral.PackageId = 42;
+        order.OrderRequest.Referral.ReferredDocumentId = 43;
+        SetupHttpContextWithJudge(order.JudgeId, active: true, hasEditorPermission: true);
+        _mockOrderRepo.Setup(r => r.GetByIdAsync(order.Id)).ReturnsAsync(order);
+        _mockOrderRepo.Setup(r => r.UpdateAsync(order)).Returns(Task.CompletedTask);
+        _mockJudgeService.Setup(s => s.GetJudges(null, null))
+            .ReturnsAsync([new PersonSearchItem { PersonId = order.JudgeId, ParticipantId = order.OrderRequest.Referral.SentToPartId }]);
+        return order;
+    }
+
+    private void UseRealSanitizer()
+    {
+        var sanitizer = new CsoTextSanitizer();
+        _mockCsoTextSanitizer.Setup(s => s.Sanitize(It.IsAny<string>()))
+            .Returns((string text) => sanitizer.Sanitize(text));
+    }
+
+    private Task<IActionResult> ReviewThroughController(string orderId, OrderReviewDto review) =>
+        new OrdersController(null, new OrderReviewDtoValidator(), null, null, _orderService).ReviewOrder(orderId, review);
+
+    private void VerifySubmitJobs(string orderId, Times times) =>
+        _mockBackgroundJobClient.Verify(c => c.Create(
+            It.Is<Hangfire.Common.Job>(job => job.Type == typeof(SubmitOrderJob)
+                && job.Args.Count == 1 && (string)job.Args[0] == orderId), It.IsAny<Hangfire.States.IState>()), times);
+
+    private void AssertNoSubmissionSideEffects()
+    {
+        _mockOrderRepo.Verify(r => r.UpdateAsync(It.IsAny<Order>()), Times.Never);
+        _mockBackgroundJobClient.VerifyNoOtherCalls();
+        _mockNotificationService.VerifyNoOtherCalls();
+        _mockJudicialClient.VerifyNoOtherCalls();
+    }
+
     private OrderRequestDto CreateValidOrderRequestDto()
     {
         return new OrderRequestDto
@@ -2050,13 +2392,21 @@ public class OrderServiceTests : ServiceTestBase
         };
     }
 
-    private void SetupHttpContextWithJudge(int judgeId)
+    private void SetupHttpContextWithJudge(int judgeId, bool active = false, bool hasEditorPermission = false)
     {
         var claims = new List<Claim>
         {
             new (Scv.Core.Helpers.CustomClaimTypes.JudgeId, judgeId.ToString()),
             new (Scv.Core.Helpers.CustomClaimTypes.UserId, _faker.Random.AlphaNumeric(10))
         };
+        if (active)
+        {
+            claims.Add(new Claim(CustomClaimTypes.IsActive, "true"));
+        }
+        if (hasEditorPermission)
+        {
+            claims.Add(new Claim(CustomClaimTypes.Permission, Scv.Db.Models.Permission.USE_FAMILY_DESK_ORDER_EDITOR));
+        }
         var identity = new ClaimsIdentity(claims, "TestAuthType");
         var claimsPrincipal = new ClaimsPrincipal(identity);
 

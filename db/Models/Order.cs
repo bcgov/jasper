@@ -22,10 +22,19 @@ public class Order : EntityBase
     public string Comments { get; set; }
     public byte[] DocumentData { get; set; }
     public byte[] SupportingDocumentData { get; set; }
+    public DeskOrderDetails? DeskOrderDetails { get; set; }
     public int ReminderNotificationsSent { get; set; } = 0;
     public int ReassignmentNotificationsSent { get; set; } = 0;
     public double? OriginalSentToPartId { get; set; }
     public string? OriginalSentToName { get; set; }
+}
+
+public class DeskOrderDetails
+{
+    public string ReasonsForRejection { get; set; }
+    public string Directions { get; set; }
+    public List<OrderTermDto> OrderTerms { get; set; } = [];
+    public bool IsClerkToSign { get; set; }
 }
 
 public class OrderRequest

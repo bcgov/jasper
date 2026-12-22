@@ -2,34 +2,16 @@ import FamilyDeskOrderDetails from '@/components/documents/FamilyDeskOrderDetail
 import ReviewModal from '@/components/documents/ReviewModal.vue';
 import RichTextEditor from '@/components/shared/RichTextEditor.vue';
 import { PERMISSIONS } from '@/constants/permissions';
-import { useCommonStore } from '@/stores';
-import type { OrderReview } from '@/types';
+import { useCommonStore, useOrdersStore } from '@/stores';
+import type { Order, OrderReview } from '@/types';
 import { OrderCourtLisTypeEnum, OrderReviewStatus } from '@/types/common';
 import type { Editor } from '@tiptap/core';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { type ComponentPublicInstance, nextTick, reactive } from 'vue';
+import { type ComponentPublicInstance, nextTick } from 'vue';
 
 enableAutoUnmount(afterEach);
-
-const mockRoute = reactive<{ query: Record<string, string | undefined> }>({
-  query: {},
-});
-vi.mock('vue-router', () => ({
-  useRoute: vi.fn(() => mockRoute),
-}));
-
-const mockOrdersStore: {
-  orders: Array<{ id: string; courtListType: string }>;
-} = { orders: [] };
-vi.mock('@/stores', async () => {
-  const actual = await vi.importActual<typeof import('@/stores')>('@/stores');
-  return {
-    ...actual,
-    useOrdersStore: vi.fn(() => mockOrdersStore),
-  };
-});
 
 vi.mock('@/components/documents/DocumentUpload.vue', () => ({
   default: {
@@ -42,21 +24,27 @@ vi.mock('@/components/documents/DocumentUpload.vue', () => ({
 
 const ORDER_ID = 'order-123';
 
-const setRouteId = (id: string | undefined) => {
-  mockRoute.query = id ? { id } : {};
-};
+const createOrder = (courtListType: string, id = ORDER_ID): Order => ({
+  id,
+  courtListType,
+  packageId: 1,
+  priorityType: '',
+  packageDocumentId: '',
+  packageName: '',
+  receivedDate: '',
+  processedDate: '',
+  courtClass: '',
+  courtFileNumber: '',
+  styleOfCause: '',
+  physicalFileId: '',
+  status: OrderReviewStatus.Pending,
+  packageDocuments: [],
+  relevantCeisDocuments: [],
+  supportingDocsCount: 0,
+});
 
-const setOrders = (orders: typeof mockOrdersStore.orders) => {
-  mockOrdersStore.orders = orders;
-};
-
-const createFamilyDeskOrder = () => [
-  { id: ORDER_ID, courtListType: OrderCourtLisTypeEnum.PFM },
-];
-
-const createNonFamilyDeskOrder = () => [
-  { id: ORDER_ID, courtListType: OrderCourtLisTypeEnum.PCS },
-];
+const familyDeskOrder = createOrder(OrderCourtLisTypeEnum.PFM);
+const nonFamilyDeskOrder = createOrder(OrderCourtLisTypeEnum.PCS);
 
 type ReviewOrderMock = ReturnType<typeof vi.fn> &
   ((review: OrderReview) => Promise<void>);
@@ -70,8 +58,6 @@ const getReviewCalls = (
 describe('ReviewModal.vue', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
-    setRouteId(ORDER_ID);
-    setOrders(createNonFamilyDeskOrder());
     reviewOrderMock = vi.fn().mockResolvedValue(undefined) as ReviewOrderMock;
   });
 
@@ -80,9 +66,13 @@ describe('ReviewModal.vue', () => {
     vi.useRealTimers();
   });
 
-  const createWrapper = (props = {}, modelValue = true) => {
+  const createWrapper = (
+    props: { order?: Order; canApprove?: boolean } = {},
+    modelValue = true
+  ) => {
     return mount(ReviewModal, {
       props: {
+        order: nonFamilyDeskOrder,
         canApprove: false,
         modelValue,
         reviewOrder: reviewOrderMock,
@@ -113,8 +103,7 @@ describe('ReviewModal.vue', () => {
     });
 
     it('should render dialog title for a desk order application', () => {
-      setOrders(createFamilyDeskOrder());
-      const wrapper = createWrapper();
+      const wrapper = createWrapper({ order: familyDeskOrder });
       expect(wrapper.text()).toContain('Review Application');
     });
 
@@ -152,26 +141,22 @@ describe('ReviewModal.vue', () => {
   });
 
   describe('Family Desk Order (PFM) behavior', () => {
-    beforeEach(() => {
-      setOrders(createFamilyDeskOrder());
-    });
-
     it('should render the DocumentUpload component when the user has not signed (canApprove=false)', () => {
-      const wrapper = createWrapper({ canApprove: false });
+      const wrapper = createWrapper({ order: familyDeskOrder });
       expect(wrapper.find('[data-testid="document-upload"]').exists()).toBe(
         true
       );
     });
 
     it('should not render the DocumentUpload component when the user has signed (canApprove=true)', () => {
-      const wrapper = createWrapper({ canApprove: true });
+      const wrapper = createWrapper({ order: familyDeskOrder, canApprove: true });
       expect(wrapper.find('[data-testid="document-upload"]').exists()).toBe(
         false
       );
     });
 
     it('should show the upload-required warning instead of the signature warning', () => {
-      const wrapper = createWrapper({ canApprove: false });
+      const wrapper = createWrapper({ order: familyDeskOrder });
       expect(wrapper.text()).toContain(
         'Document upload is required before submitting the order'
       );
@@ -181,7 +166,7 @@ describe('ReviewModal.vue', () => {
     });
 
     it('should disable Submit until a supporting document has been selected', async () => {
-      const wrapper = createWrapper({ canApprove: false });
+      const wrapper = createWrapper({ order: familyDeskOrder });
       const approveButton = wrapper.find('[color="success"]');
       expect(approveButton.attributes('disabled')).toBe('true');
 
@@ -198,7 +183,7 @@ describe('ReviewModal.vue', () => {
     });
 
     it('should emit an OrderMade review with signed=false on Submit for a Family Desk order', async () => {
-      const wrapper = createWrapper({ canApprove: false });
+      const wrapper = createWrapper({ order: familyDeskOrder });
       const upload = wrapper.findComponent({ name: 'DocumentUpload' });
       const fakeFile = new File(['data'], 'order.pdf', {
         type: 'application/pdf',
@@ -234,17 +219,21 @@ describe('ReviewModal.vue', () => {
     };
 
     beforeEach(() => {
-      setOrders(createFamilyDeskOrder());
       useCommonStore().$patch({
         userInfo: { permissions: [editorPermission] },
       });
     });
 
-    const mountReview = (canApprove = false) => {
+    const mountReview = (canApprove = false, order = familyDeskOrder) => {
       const getOrderTermTemplates = vi.fn().mockResolvedValue([]);
       const wrapper = mount(ReviewModal, {
         attachTo: document.body,
-        props: { canApprove, modelValue: true, reviewOrder: reviewOrderMock },
+        props: {
+          order,
+          canApprove,
+          modelValue: true,
+          reviewOrder: reviewOrderMock,
+        },
         global: {
           provide: { orderService: { getOrderTermTemplates } },
           stubs: {
@@ -333,7 +322,6 @@ describe('ReviewModal.vue', () => {
     ])(
       'uses $workflow for $type (signed: $signed, permitted: $permitted)',
       ({ type, signed, permitted, workflow }) => {
-        setOrders([{ id: ORDER_ID, courtListType: type }]);
         const permissions =
           permitted === undefined
             ? undefined
@@ -341,7 +329,10 @@ describe('ReviewModal.vue', () => {
               ? [editorPermission]
               : [];
         useCommonStore().$patch({ userInfo: { permissions } });
-        const { wrapper, getOrderTermTemplates } = mountReview(signed);
+        const { wrapper, getOrderTermTemplates } = mountReview(
+          signed,
+          createOrder(type)
+        );
         expect(wrapper.findComponent(FamilyDeskOrderDetails).exists()).toBe(
           workflow === 'editor'
         );
@@ -595,13 +586,13 @@ describe('ReviewModal.vue', () => {
       await addTerm();
       await submit();
       const draft = form().vm.getValues();
-      const instance = form().vm;
+      const instance = form().vm.$;
       const term = editor('Term 1').element;
       expect(wrapper.text()).toContain('Enter a term or delete it.');
 
       await closeButton().trigger('click');
       expect(wrapper.emitted('update:modelValue')).toBeUndefined();
-      expect(form().vm).toBe(instance);
+      expect(form().vm.$).toBe(instance);
       const dialog = discardDialog();
       expect(
         dialog.get(`[id="${dialog.attributes('aria-labelledby')}"]`).text()
@@ -616,7 +607,7 @@ describe('ReviewModal.vue', () => {
       );
       await discardAction('Continue Editing').trigger('click');
       expect(discardDialog().exists()).toBe(false);
-      expect(form().vm).toBe(instance);
+      expect(form().vm.$).toBe(instance);
       expect(editor('Term 1').element).toBe(term);
       expect(editor('Term 1').get('em').text()).toBe('First term.');
       expect(editor('Comments for Registry').get('strong').text()).toBe('Draft');
@@ -645,50 +636,146 @@ describe('ReviewModal.vue', () => {
       expect(getOrderTermTemplates).toHaveBeenCalledTimes(2);
     });
 
+    it('preserves the populated review through dashboard refreshes and submits it unchanged', async () => {
+      const ordersStore = useOrdersStore();
+      ordersStore.setOrders([{ ...familyDeskOrder }]);
+      const {
+        wrapper,
+        form,
+        clerk,
+        editor,
+        setContent,
+        addTerm,
+        submit,
+        closeButton,
+        discardDialog,
+        discardAction,
+        getOrderTermTemplates,
+      } = mountReview();
+      await flushPromises();
+      await setContent('Comments for Registry', '<p>Draft comment.</p>');
+      await setContent('Reasons', '<p>Draft reasons.</p>');
+      await setContent('Directions', '<p>Draft directions.</p>');
+      await addTerm();
+      await setContent('Term 1', '<p>First term.</p>');
+      await addTerm();
+      await clerk().setValue(true);
+      const instance = form().vm.$;
+      const draft = form().vm.getValues();
+      const content = form().get<HTMLElement>('.rich-text__content').element;
+      content.style.height = '180px';
+
+      await submit();
+      expect(reviewOrderMock).not.toHaveBeenCalled();
+      const refreshedCollections = [
+        [],
+        [{ ...familyDeskOrder, courtListType: OrderCourtLisTypeEnum.PCS }],
+        [createOrder(OrderCourtLisTypeEnum.PFM, 'another-order')],
+        [{ ...familyDeskOrder }],
+      ];
+      for (const orders of refreshedCollections) {
+        ordersStore.setOrders(orders);
+        await nextTick();
+
+        expect(wrapper.text()).toContain('Review Application');
+        expect(wrapper.find('[data-testid="document-upload"]').exists()).toBe(
+          false
+        );
+        expect(form().vm.$).toBe(instance);
+        expect(form().vm.getValues()).toEqual(draft);
+        expect(form().get<HTMLElement>('.rich-text__content').element).toBe(
+          content
+        );
+        expect(content.style.height).toBe('180px');
+        expect(clerk().element.checked).toBe(true);
+        expect(editor('Term 1').attributes('aria-describedby')).toBeUndefined();
+        const errorId = editor('Term 2').attributes('aria-describedby');
+        expect(form().get(`[id="${errorId}"]`).text()).toBe(
+          'Enter a term or delete it.'
+        );
+      }
+
+      await setContent('Term 2', '<p>Second term.</p>');
+      reviewOrderMock.mockRejectedValueOnce(new Error('Network error'));
+      await submit();
+      await flushPromises();
+      ordersStore.setOrders([]);
+      await nextTick();
+
+      expect(form().vm.$).toBe(instance);
+      expect(
+        wrapper.get('[data-testid="review-submit-error"]').text()
+      ).toContain('Unable to submit your review.');
+      await closeButton().trigger('click');
+      expect(discardDialog().exists()).toBe(true);
+      expect(wrapper.emitted('update:modelValue')).toBeUndefined();
+      await discardAction('Continue Editing').trigger('click');
+      await submit();
+      await flushPromises();
+
+      expect(getOrderTermTemplates).toHaveBeenCalledTimes(1);
+      expect(reviewOrderMock).toHaveBeenCalledTimes(2);
+      expect(reviewOrderMock).toHaveBeenLastCalledWith({
+        comments: 'Draft comment.',
+        deskOrderDetails: {
+          reasons: 'Draft reasons.',
+          directions: 'Draft directions.',
+          orderTerms: ['First term.', 'Second term.'],
+          isClerkToSign: true,
+        },
+        status: OrderReviewStatus.OrderMade,
+        signed: false,
+        documentData: '',
+        supportingDocumentData: '',
+      });
+    });
+
     it('does not reuse a structured draft when the active order changes', async () => {
-      const otherOrder = {
-        id: 'order-456',
-        courtListType: OrderCourtLisTypeEnum.PFM,
-      };
-      setOrders([...createFamilyDeskOrder(), otherOrder]);
-      const { form, setContent, closeButton, discardDialog } = mountReview();
+      const otherOrder = createOrder(OrderCourtLisTypeEnum.PFM, 'order-456');
+      const { wrapper, form, setContent, submit, closeButton, discardDialog } =
+        mountReview();
       await flushPromises();
       await setContent('Comments for Registry', '<p>First order only</p>');
       await setContent('Reasons', '<p>First order reasons</p>');
+      reviewOrderMock.mockRejectedValueOnce(new Error('Network error'));
+      await submit();
+      await flushPromises();
+      expect(wrapper.find('[data-testid="review-submit-error"]').exists()).toBe(
+        true
+      );
       await closeButton().trigger('click');
       expect(discardDialog().exists()).toBe(true);
 
-      setRouteId(otherOrder.id);
+      await wrapper.setProps({ order: otherOrder });
       await flushPromises();
       expect(form().vm.getValues()).toEqual(emptyValues);
       expect(discardDialog().exists()).toBe(false);
+      expect(wrapper.find('[data-testid="review-submit-error"]').exists()).toBe(
+        false
+      );
     });
   });
 
   describe('Action buttons - Applications', () => {
-    beforeEach(() => {
-      setOrders(createFamilyDeskOrder());
-    });
-
     it('should render only the Submit button', () => {
-      const wrapper = createWrapper();
+      const wrapper = createWrapper({ order: familyDeskOrder });
       expect(wrapper.text()).toContain('Submit');
       expect(wrapper.text()).not.toContain('Reject');
       expect(wrapper.text()).not.toContain('Awaiting documentation');
     });
 
     it('should not render the Reject button for desk orders', () => {
-      const wrapper = createWrapper();
+      const wrapper = createWrapper({ order: familyDeskOrder });
       expect(wrapper.find('[color="error"]').exists()).toBe(false);
     });
 
     it('should not render the Awaiting documentation button', () => {
-      const wrapper = createWrapper();
+      const wrapper = createWrapper({ order: familyDeskOrder });
       expect(wrapper.find('[color="warning"]').exists()).toBe(false);
     });
 
     it('should not render the required-comments instruction for desk orders', () => {
-      const wrapper = createWrapper();
+      const wrapper = createWrapper({ order: familyDeskOrder });
       expect(wrapper.text()).not.toContain(
         'Required for any action other than Submit'
       );
@@ -696,10 +783,6 @@ describe('ReviewModal.vue', () => {
   });
 
   describe('Action buttons - Orders', () => {
-    beforeEach(() => {
-      setOrders(createNonFamilyDeskOrder());
-    });
-
     it('should render two action buttons', () => {
       const wrapper = createWrapper();
       expect(wrapper.text()).toContain('Reject');
@@ -766,11 +849,10 @@ describe('ReviewModal.vue', () => {
     });
 
     it('still submits a signed Desk Order when the editor permission is granted', async () => {
-      setOrders(createFamilyDeskOrder());
       useCommonStore().$patch({
         userInfo: { permissions: [PERMISSIONS.USE_FAMILY_DESK_ORDER_EDITOR] },
       });
-      const wrapper = createWrapper({ canApprove: true });
+      const wrapper = createWrapper({ order: familyDeskOrder, canApprove: true });
       const approveButton = wrapper.find('[color="success"]');
       await approveButton.trigger('click');
       await flushPromises();
@@ -850,6 +932,7 @@ describe('ReviewModal.vue', () => {
     const createUploadWrapper = () =>
       mount(ReviewModal, {
         props: {
+          order: nonFamilyDeskOrder,
           canApprove: true,
           modelValue: true,
           reviewOrder: reviewOrderMock,
@@ -956,11 +1039,10 @@ describe('ReviewModal.vue', () => {
   });
 
   describe('Reject submissions', () => {
-    beforeEach(() => setOrders(createNonFamilyDeskOrder()));
-
     const createCommentsWrapper = (canApprove = false) =>
       mount(ReviewModal, {
         props: {
+          order: nonFamilyDeskOrder,
           canApprove,
           modelValue: true,
           reviewOrder: reviewOrderMock,

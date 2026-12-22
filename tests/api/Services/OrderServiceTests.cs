@@ -41,6 +41,7 @@ using Scv.Models;
 using Scv.Models.Order;
 using Xunit;
 using CsoApiException = CSOCommon.Clients.JudicialServices.ApiException;
+using W14 = DocumentFormat.OpenXml.Office2010.Word;
 
 namespace tests.api.Services;
 
@@ -1886,6 +1887,80 @@ public class OrderServiceTests : ServiceTestBase
                     && ja.Document.Length == 0
                 )),
                 Times.Once);
+    }
+
+    [Fact]
+    public async Task SubmitFamilyDeskOrder_WordAndStructuredReviews_MapToEquivalentCsoFields()
+    {
+        const string comments = "REGISTRY_COMMENT_MARKER";
+        const string reasons = "REASONS_MARKER";
+        const string directions = "DIRECTIONS_MARKER";
+        const string firstTerm = "FIRST_TERM_MARKER";
+        const string secondTerm = "SECOND_TERM_MARKER";
+        const int wordDocumentId = 43;
+        const int structuredDocumentId = 44;
+
+        using var document = BuildDocxStream(body =>
+        {
+            body.AppendChild(ParagraphOf(DeskOrderDetailsExtractor.REJECTION_REASONS_LABEL));
+            body.AppendChild(ParagraphOf(reasons));
+            body.AppendChild(ParagraphOf(DeskOrderDetailsExtractor.DIRECTIONS_LABEL));
+            body.AppendChild(ParagraphOf(directions));
+            body.AppendChild(ParagraphOf(DeskOrderDetailsExtractor.ORDER_TERMS_LABEL));
+            body.AppendChild(ParagraphOf(firstTerm));
+            body.AppendChild(ParagraphOf(secondTerm));
+            body.AppendChild(SignatureSdt());
+            var clerkApproval = ParagraphOf(DeskOrderDetailsExtractor.CLERK_APPROVAL_LABEL);
+            clerkApproval.AppendChild(new SdtRun(
+                new SdtProperties(new W14.SdtContentCheckBox(new W14.Checked { Val = W14.OnOffValues.True })),
+                new SdtContentRun(new Run(new Text("[checkbox]")))));
+            body.AppendChild(clerkApproval);
+        });
+
+        UseRealSanitizer();
+        var extractor = new DeskOrderDetailsExtractor();
+        _mockDeskOrderDetailsExtractor.Setup(d => d.Extract(It.IsAny<Stream>()))
+            .Returns((Stream stream) => extractor.Extract(stream));
+        _mockOrderRepo.Setup(r => r.UpdateAsync(It.IsAny<Order>())).Returns(Task.CompletedTask);
+        var actions = new List<(double DocumentId, JudicialAction Action)>();
+        _mockJudicialClient
+            .Setup(c => c.SaveJudicialActionAsync(It.IsAny<Guid>(), It.IsAny<double>(), It.IsAny<JudicialAction>()))
+            .Callback<Guid, double, JudicialAction>((_, documentId, action) => actions.Add((documentId, action)))
+            .Returns(Task.CompletedTask);
+
+        var wordOrder = SetupUnsignedFamilyDeskOrder(document.ToArray());
+        wordOrder.Comments = comments;
+        wordOrder.OrderRequest.Referral.ReferredDocumentId = wordDocumentId;
+        Assert.True((await _orderService.SubmitOrder(wordOrder.Id)).Succeeded);
+
+        var structuredOrder = SetupUnsignedFamilyDeskOrder([]);
+        structuredOrder.Comments = comments;
+        structuredOrder.OrderRequest.Referral.ReferredDocumentId = structuredDocumentId;
+        structuredOrder.DeskOrderDetails = new()
+        {
+            ReasonsForRejection = reasons,
+            Directions = directions,
+            IsClerkToSign = true,
+            OrderTerms =
+            [
+                new() { Text = firstTerm, SequenceNumber = 1, DisplaySortNumber = 1 },
+                new() { Text = secondTerm, SequenceNumber = 2, DisplaySortNumber = 2 }
+            ]
+        };
+        Assert.True((await _orderService.SubmitOrder(structuredOrder.Id)).Succeeded);
+
+        Assert.Equal(new double[] { wordDocumentId, structuredDocumentId }, actions.Select(call => call.DocumentId));
+        Assert.All(actions, call =>
+        {
+            var action = call.Action;
+            Assert.True(HasExpectedCommentJson(action.Comment, comments, reasons, directions, true));
+            Assert.Collection(action.OrderTerms,
+                term => Assert.Equal((firstTerm, 1d, 1d), (term.Text, term.SequenceNumber, term.DisplaySortNumber)),
+                term => Assert.Equal((secondTerm, 2d, 2d), (term.Text, term.SequenceNumber, term.DisplaySortNumber)));
+            Assert.Equal("ORDM", action.DecisionCode);
+            Assert.False(action.SignatureApplied);
+            Assert.Empty(action.Document);
+        });
     }
 
     [Fact]

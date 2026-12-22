@@ -72,7 +72,7 @@
         <v-card-text v-if="useFamilyDeskOrderEditor">
           <FamilyDeskOrderDetails
             v-if="show"
-            :key="currentOrder?.id"
+            :key="props.order?.id"
             ref="familyDeskOrderDetails"
             :disabled="submitting"
           />
@@ -226,8 +226,7 @@
 <script setup lang="ts">
   import { isDeskOrder } from '@/composables/useOrderCounts.js';
   import { PERMISSIONS } from '@/constants/permissions';
-  import { useOrdersStore } from '@/stores';
-  import { OrderReview } from '@/types';
+  import type { Order, OrderReview } from '@/types';
   import { OrderCourtLisTypeEnum, OrderReviewStatus } from '@/types/common';
   import { arrayBufferToBase64, hasPermission } from '@/utils/utils';
   import {
@@ -245,13 +244,13 @@
     useTemplateRef,
     watch,
   } from 'vue';
-  import { useRoute } from 'vue-router';
   import DocumentUpload from './DocumentUpload.vue';
   import FamilyDeskOrderDetails from './FamilyDeskOrderDetails.vue';
 
   const AUTO_CLOSE_SECONDS = 15;
 
   const props = defineProps<{
+    order: Order | null;
     canApprove: boolean;
     reviewOrder: (review: OrderReview) => Promise<void>;
   }>();
@@ -265,8 +264,9 @@
   const discardDialogId = useId();
   const closeReviewButton =
     useTemplateRef<ComponentPublicInstance>('closeReviewButton');
-  const continueEditingButton =
-    useTemplateRef<ComponentPublicInstance>('continueEditingButton');
+  const continueEditingButton = useTemplateRef<ComponentPublicInstance>(
+    'continueEditingButton'
+  );
   const comments = ref<string>('');
   const selectedUpload = ref<File | null>(null);
   const submitted = ref<boolean>(false);
@@ -277,17 +277,9 @@
   const closeBlocked = ref<boolean>(false);
   let autoCloseTimer: ReturnType<typeof setInterval> | null = null;
   const canReject = computed<boolean>(() => comments.value?.length > 0);
-  const orderStore = useOrdersStore();
-  const route = useRoute();
-  const orderId = computed(() => (route.query.id as string) ?? null);
-  const currentOrder = computed(() =>
-    orderId.value
-      ? orderStore.orders.find((o) => o.id === orderId.value)
-      : undefined
-  );
 
   const isFamilyDeskOrder = computed(
-    () => currentOrder.value?.courtListType === OrderCourtLisTypeEnum.PFM
+    () => props.order?.courtListType === OrderCourtLisTypeEnum.PFM
   );
 
   const useFamilyDeskOrderEditor = computed(
@@ -305,21 +297,24 @@
   );
 
   const isCurrentDeskOrder = computed(
-    () => !!currentOrder.value && isDeskOrder(currentOrder.value)
+    () => !!props.order && isDeskOrder(props.order)
   );
 
-  watch(show, (newVal) => {
-    if (!newVal) {
-      selectedUpload.value = null;
-      comments.value = '';
-      submitted.value = false;
-      submitting.value = false;
-      submitError.value = '';
-      pendingStatus.value = null;
-      closeBlocked.value = false;
-      cancelAutoClose();
+  watch(
+    [show, () => props.order?.id],
+    ([isShown, orderId], [, previousOrderId]) => {
+      if (!isShown || orderId !== previousOrderId) {
+        selectedUpload.value = null;
+        comments.value = '';
+        submitted.value = false;
+        submitting.value = false;
+        submitError.value = '';
+        pendingStatus.value = null;
+        closeBlocked.value = false;
+        cancelAutoClose();
+      }
     }
-  });
+  );
 
   watch(familyDeskOrderDetails, () => {
     showDiscardConfirmation.value = false;
@@ -413,7 +408,8 @@
       submitted.value = true;
       startAutoClose();
     } catch (error) {
-      if (!isStructured) console.error('Order review submission failed:', error);
+      if (!isStructured)
+        console.error('Order review submission failed:', error);
       submitError.value = getSubmitErrorMessage(error);
     } finally {
       submitting.value = false;

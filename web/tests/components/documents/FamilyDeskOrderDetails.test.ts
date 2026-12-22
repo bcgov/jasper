@@ -100,6 +100,8 @@ function mountForm(
       provide: { orderService: { getOrderTermTemplates } },
       components: { VCheckbox },
       plugins: [vuetify],
+      // The transition stub wraps the scrim and changes Vuetify's click target.
+      stubs: { transition: !nested },
     },
   };
   const host = nested

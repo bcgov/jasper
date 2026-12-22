@@ -207,7 +207,8 @@
   const terms = ref<TermEntry[]>([]);
   const pendingDeleteTermId = ref<number | null>(null);
   const pendingDeleteTermNumber = computed(
-    () => terms.value.findIndex(({ id }) => id === pendingDeleteTermId.value) + 1
+    () =>
+      terms.value.findIndex(({ id }) => id === pendingDeleteTermId.value) + 1
   );
   const deleteTermDialogId = useId();
   const deleteCancelButton =

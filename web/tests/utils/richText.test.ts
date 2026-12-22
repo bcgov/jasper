@@ -6,6 +6,20 @@ import { describe, expect, it } from 'vitest';
 const schema = getSchema([StarterKit]);
 const parse = (html: string) => createDocument(prepareRichTextHtml(html), schema);
 
+describe('prepareRichTextHtml', () => {
+  it('strips active markup and resource references before Tiptap parses HTML', () => {
+    const html = prepareRichTextHtml(
+      '<p onclick="ignored()" style="background-image: url(https://example.invalid/background)">' +
+      '<a href="https://example.invalid/details">Application details</a>' +
+      '<img src="https://example.invalid/image" onerror="ignored()">' +
+      '<iframe src="https://example.invalid/frame"></iframe>' +
+      '<style>p { color: red }</style><script>discarded()</script></p>'
+    );
+
+    expect(html).toBe('<p>Application details</p>');
+  });
+});
+
 describe('serializeRichText', () => {
   it('keeps Unicode, entities, paragraph boundaries, hard breaks and internal blank lines', () => {
     const doc = parse(

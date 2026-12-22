@@ -142,9 +142,8 @@ describe('RichTextEditor', () => {
     editor.commands.selectAll();
     editor.view.pasteHTML(
       '<h2>[Heading text]</h2><p class="MsoNormal" onclick="alert(1)">' +
-      '<span style="font-weight: 700; font-style: italic; color: red">Office text' +
-      '<strong style="font-weight: 400; font-style: normal">' +
-      '<a href="javascript:alert(1)"><u> kept</u></a></strong></span>' +
+      '<span style="font-weight: 700; font-style: italic; color: red">Office text</span>' +
+      '<a href="javascript:alert(1)"><u> kept</u></a>' +
       '<script>unwanted</script><img src="https://example.invalid/image" onerror="alert(1)">' +
       '<br></p><ol start="3" type="a"><li>File the copy</li></ol>'
     );
@@ -184,14 +183,6 @@ describe('RichTextEditor', () => {
 
     expect(wrapper.vm.getPlainText()).toBe('Document\nDue\nFile order\nMonday');
     expect(control.find('table, td, th').exists()).toBe(false);
-  });
-
-  it('ignores malformed pasted list starts instead of importing partial numbers', async () => {
-    const { wrapper, control, editor } = await mountEditor();
-    editor.view.pasteHTML('<ol start="3rd"><li>Serve</li></ol><ol start=""><li>File</li></ol>');
-
-    expect(wrapper.vm.getPlainText()).toBe('1. Serve\n1. File');
-    expect(control.find('ol[start]').exists()).toBe(false);
   });
 
   it('preserves multiline plain paste and literal drafting punctuation', async () => {

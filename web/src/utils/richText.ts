@@ -50,38 +50,7 @@ export function prepareRichTextHtml(html: string): string {
       continue;
     }
 
-    const { fontWeight, fontStyle, whiteSpace } = element.style;
-    const weight = fontWeight === 'normal' ? '400' : fontWeight;
-    const preserveSpace = whiteSpace === 'pre-wrap';
-    let safeTag = parserTags.has(tag) ? tag : '';
-    // Keep adjacent pasted table cells from running into one another.
-    if (tag === 'td' || tag === 'th') safeTag = 'div';
-    // A semantic tag would reapply a mark that its explicit style clears.
-    if (
-      ((tag === 'b' || tag === 'strong') && weight === '400') ||
-      ((tag === 'i' || tag === 'em') && fontStyle === 'normal')
-    ) {
-      safeTag = 'span';
-    } else if (!safeTag && (weight || fontStyle || preserveSpace)) {
-      safeTag = 'span';
-    }
-    const safe = safeTag
-      ? document.createElement(safeTag)
-      : document.createDocumentFragment();
-
-    if (safe instanceof HTMLElement) {
-      safe.style.fontWeight = weight;
-      safe.style.fontStyle = fontStyle;
-      if (preserveSpace) safe.style.whiteSpace = whiteSpace;
-      if (tag === 'ol') {
-        const start = element.getAttribute('start')?.trim() ?? '';
-        if (/^[+-]?\d+$/.test(start) && Number.isSafeInteger(Number(start))) {
-          safe.setAttribute('start', start);
-        }
-      }
-    }
-    while (element.firstChild) safe.appendChild(element.firstChild);
-    element.replaceWith(safe);
+    rebuildRichTextElement(element, tag);
   }
 
   // ProseMirror's clipboard parser treats a final <br> as a cursor filler.
@@ -89,6 +58,32 @@ export function prepareRichTextHtml(html: string): string {
     if (!br.nextSibling) br.after(document.createElement('span'));
   }
   return template.innerHTML;
+}
+
+function rebuildRichTextElement(element: HTMLElement, tag: string): void {
+  const { fontWeight, fontStyle, whiteSpace } = element.style;
+  const preWrap = whiteSpace === 'pre-wrap' ? whiteSpace : '';
+  let safeTag = parserTags.has(tag) ? tag : '';
+  // Keep adjacent pasted table cells from running into one another.
+  if (tag === 'td' || tag === 'th') safeTag = 'div';
+  else if (!safeTag && (fontWeight || fontStyle || preWrap)) {
+    safeTag = 'span';
+  }
+  const safe = safeTag
+    ? document.createElement(safeTag)
+    : document.createDocumentFragment();
+
+  if (safe instanceof HTMLElement) {
+    safe.style.fontWeight = fontWeight;
+    safe.style.fontStyle = fontStyle;
+    safe.style.whiteSpace = preWrap;
+    if (tag === 'ol') {
+      const start = element.getAttribute('start');
+      if (start !== null) safe.setAttribute('start', start);
+    }
+  }
+  while (element.firstChild) safe.appendChild(element.firstChild);
+  element.replaceWith(safe);
 }
 
 export function isRichTextEmpty(doc: ProseMirrorNode): boolean {

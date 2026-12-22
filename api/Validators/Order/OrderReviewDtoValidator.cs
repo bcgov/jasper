@@ -51,7 +51,7 @@ public class OrderReviewDtoValidator : AbstractValidator<OrderReviewDto>
                 .Must(string.IsNullOrWhiteSpace)
                 .WithMessage("A structured Family Desk Order cannot include a supporting Word document.");
 
-            RuleFor(x => x.DeskOrderDetails!.OrderTerms)
+            RuleFor(x => x.DeskOrderDetails.OrderTerms)
                 .Cascade(CascadeMode.Stop)
                 .NotNull()
                 .WithMessage("Order terms must be an array of strings.")

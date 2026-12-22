@@ -261,42 +261,10 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
                 return canReviewOrder;
             }
 
-            (string Comments, DeskOrderDetailsDto Details)? structuredReview = null;
-            if (orderReview.DeskOrderDetails is { } details)
+            var preparation = await PrepareOrderReviewAsync(order, orderReview, user);
+            if (!preparation.Succeeded)
             {
-                var authorization = await _authorizationService.AuthorizeAsync(
-                    user, null, new PermissionRequirement(permissions: Permission.USE_FAMILY_DESK_ORDER_EDITOR));
-                if (!authorization.Succeeded)
-                {
-                    return new StructuredOrderReviewForbidden();
-                }
-
-                if (order.OrderRequest?.Referral?.CourtListTypeCd != CourtListTypeDescriptor.PROVINCIAL_COURT_DESK_ORDER_FAMILY_LIST_TYPE)
-                {
-                    return new InvalidStructuredOrderReview("Structured details are only supported for Provincial Court Family Desk Orders.");
-                }
-
-                var prepared = PrepareStructuredReview(orderReview.Comments ?? order.Comments, details);
-                if (!prepared.Succeeded)
-                {
-                    return new InvalidStructuredOrderReview([.. prepared.Errors]);
-                }
-
-                structuredReview = prepared.Payload;
-            }
-            else
-            {
-                var documentScan = await ScanReviewDocumentAsync(orderReview.DocumentData, "signed");
-                if (!documentScan.Succeeded)
-                {
-                    return documentScan;
-                }
-
-                var supportingScan = await ScanReviewDocumentAsync(orderReview.SupportingDocumentData, "supporting");
-                if (!supportingScan.Succeeded)
-                {
-                    return supportingScan;
-                }
+                return preparation;
             }
 
             var orderDto = Mapper.Map<OrderDto>(order);
@@ -308,8 +276,9 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
 
             Mapper.Map(orderReview, orderDto);
 
-            if (structuredReview is { } preparedReview)
+            if (preparation is OperationResult<(string Comments, DeskOrderDetailsDto Details)> structuredReview)
             {
+                var preparedReview = structuredReview.Payload;
                 orderDto.DeskOrderDetails = preparedReview.Details;
                 orderDto.Comments = preparedReview.Comments;
                 orderDto.DocumentData = null;
@@ -354,6 +323,40 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
 
             return OperationResult.Failure("Failed to submit order to CSO.");
         }
+    }
+
+    private async Task<OperationResult> PrepareOrderReviewAsync(Order order, OrderReviewDto orderReview, ClaimsPrincipal user)
+    {
+        if (orderReview.DeskOrderDetails is { } details)
+        {
+            var authorization = await _authorizationService.AuthorizeAsync(
+                user, null, new PermissionRequirement(permissions: Permission.USE_FAMILY_DESK_ORDER_EDITOR));
+            if (!authorization.Succeeded)
+            {
+                return new StructuredOrderReviewForbidden();
+            }
+
+            if (order.OrderRequest?.Referral?.CourtListTypeCd != CourtListTypeDescriptor.PROVINCIAL_COURT_DESK_ORDER_FAMILY_LIST_TYPE)
+            {
+                return new InvalidStructuredOrderReview("Structured details are only supported for Provincial Court Family Desk Orders.");
+            }
+
+            var prepared = PrepareStructuredReview(orderReview.Comments ?? order.Comments, details);
+            if (!prepared.Succeeded)
+            {
+                return new InvalidStructuredOrderReview([.. prepared.Errors]);
+            }
+
+            return prepared;
+        }
+
+        var documentScan = await ScanReviewDocumentAsync(orderReview.DocumentData, "signed");
+        if (!documentScan.Succeeded)
+        {
+            return documentScan;
+        }
+
+        return await ScanReviewDocumentAsync(orderReview.SupportingDocumentData, "supporting");
     }
 
     private OperationResult<(string Comments, DeskOrderDetailsDto Details)> PrepareStructuredReview(

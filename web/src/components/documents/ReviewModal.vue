@@ -398,7 +398,7 @@
           status,
           signed:
             status === OrderReviewStatus.Approved ||
-            (status === OrderReviewStatus.OrderMade && !supportingDocumentData),
+            (status === OrderReviewStatus.OrderMade && !supportingDocumentData), // Submitting an order without a supporting document is considered signed
           documentData: '',
           supportingDocumentData,
         };

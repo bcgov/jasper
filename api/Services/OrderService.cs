@@ -373,13 +373,13 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
                 return string.Empty;
             }
 
-            if (prepared == null || (required && string.IsNullOrWhiteSpace(prepared))
+            if ((required && string.IsNullOrWhiteSpace(prepared))
                 || prepared.Any(c => c != '\n' && c is not (>= ' ' and <= '~')))
             {
                 errors.Add($"{field} contains text that cannot be submitted to CSO.");
             }
 
-            return prepared ?? string.Empty;
+            return prepared;
         }
 
         var sanitizedComments = PrepareText(comments, "Comments for Registry");

@@ -310,12 +310,8 @@ public class AuthenticationServiceCollectionExtensionTests
             {
                 Users.Setup(users => users.GetByGuidWithPermissionsAsync(ProvjudGuid)).ReturnsAsync(new UserDto
                 {
-                    Id = UserId,
-                    NativeGuid = ProvjudGuid,
-                    FirstName = "Stored first",
-                    LastName = "Stored last",
-                    Email = "stored@example.test",
-                    Permissions = ["stored-permission"]
+                    Id = UserId, NativeGuid = ProvjudGuid, FirstName = "Stored first", LastName = "Stored last",
+                    Email = "stored@example.test", Permissions = ["stored-permission"]
                 });
             }
             Users.Setup(users => users.AddAsync(It.IsAny<UserDto>())).ReturnsAsync((UserDto user) => Save(user));
@@ -385,8 +381,7 @@ public class AuthenticationServiceCollectionExtensionTests
 
         public static UserItem LiveUser() => new()
         {
-            GUID = ProvjudGuid,
-            UserId = PcssUserId,
+            GUID = ProvjudGuid, UserId = PcssUserId,
             Roles = [new EffectiveRoleItem { Name = LiveRole, EffectiveDate = "2000-01-01" }]
         };
 

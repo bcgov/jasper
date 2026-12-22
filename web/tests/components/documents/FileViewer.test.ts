@@ -1,6 +1,8 @@
 import FileViewer from '@/components/documents/FileViewer.vue';
 import { useCommonStore } from '@/stores';
+import type { OrderReview } from '@/types';
 import { CustomAPIError } from '@/types/ApiResponse';
+import { OrderReviewStatus } from '@/types/common';
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -117,7 +119,7 @@ describe('FileViewer.vue', () => {
     mockInstance.getAnnotations.mockResolvedValue({
       filter: () => ({ size: 0 }),
     });
-    mockInstance.exportPDF.mockClear();
+    mockInstance.exportPDF.mockReset();
     mockInstance.totalPageCount = 0;
     mockInstance.getDocumentOutline.mockReset();
     mockInstance.getDocumentOutline.mockResolvedValue([]);
@@ -507,6 +509,103 @@ describe('FileViewer.vue', () => {
     createOutline: () => [],
     cleanup: vi.fn(),
     ...overrides,
+  });
+
+  describe('review submission', () => {
+    const submitReview = async (review: OrderReview) => {
+      const reviewOrder = vi.fn<(review: OrderReview) => Promise<void>>()
+        .mockResolvedValue(undefined);
+      const getAppendedPageIndex = vi.fn(() => undefined);
+      const strategy = createBaseStrategy([{ fileName: 'order.pdf' }], {
+        reviewOrder,
+        getAppendedPageIndex,
+      });
+      const wrapper = await mountViewer(strategy);
+      const modal = wrapper.getComponent({ name: 'ReviewModal' });
+      await modal.props('reviewOrder')(review);
+      wrapper.unmount();
+      return { reviewOrder, getAppendedPageIndex };
+    };
+
+    it('forwards a structured OrderMade review unchanged without exporting or inspecting the appended page', async () => {
+      const review: OrderReview = {
+        comments: 'Notify both parties.',
+        status: OrderReviewStatus.OrderMade,
+        signed: false,
+        documentData: '',
+        supportingDocumentData: '',
+        deskOrderDetails: {
+          reasons: '',
+          directions: 'Provide a copy.',
+          orderTerms: ['First term\n1. File a copy.'],
+          isClerkToSign: true,
+        },
+      };
+      const expected = structuredClone(review);
+      mockInstance.exportPDF.mockResolvedValue(new ArrayBuffer(0));
+      const { reviewOrder, getAppendedPageIndex } = await submitReview(review);
+
+      expect(mockInstance.exportPDF).not.toHaveBeenCalled();
+      expect(getAppendedPageIndex).not.toHaveBeenCalled();
+      expect(reviewOrder).toHaveBeenCalledTimes(1);
+      expect(reviewOrder.mock.calls[0][0]).toBe(review);
+      expect(review).toStrictEqual(expected);
+    });
+
+    it.each([OrderReviewStatus.OrderMade, OrderReviewStatus.Approved])(
+      'still exports a flattened PDF for a signed %s review',
+      async (status) => {
+        const review: OrderReview = {
+          comments: '',
+          status,
+          signed: true,
+          documentData: '',
+          supportingDocumentData: '',
+        };
+        mockInstance.exportPDF.mockResolvedValue(new Uint8Array([65]).buffer);
+        const { reviewOrder, getAppendedPageIndex } = await submitReview(review);
+
+        expect(mockInstance.exportPDF).toHaveBeenCalledOnce();
+        expect(mockInstance.exportPDF).toHaveBeenCalledWith({
+          flatten: true,
+        });
+        expect(getAppendedPageIndex).toHaveBeenCalledOnce();
+        expect(reviewOrder).toHaveBeenCalledWith({
+          ...review,
+          documentData: 'QQ==',
+        });
+      }
+    );
+
+    it.each([
+      {
+        scenario: 'a Word upload',
+        status: OrderReviewStatus.OrderMade,
+        supportingDocumentData: 'word-data',
+      },
+      {
+        scenario: 'a rejection',
+        status: OrderReviewStatus.Unapproved,
+        supportingDocumentData: '',
+      },
+    ])(
+      'still skips export for $scenario',
+      async ({ status, supportingDocumentData }) => {
+        const review: OrderReview = {
+          comments: 'Registry comment',
+          status,
+          signed: false,
+          documentData: '',
+          supportingDocumentData,
+        };
+        const expected = { ...review };
+        const { reviewOrder, getAppendedPageIndex } = await submitReview(review);
+
+        expect(mockInstance.exportPDF).not.toHaveBeenCalled();
+        expect(getAppendedPageIndex).not.toHaveBeenCalled();
+        expect(reviewOrder).toHaveBeenCalledWith(expected);
+      }
+    );
   });
 
   it.each([

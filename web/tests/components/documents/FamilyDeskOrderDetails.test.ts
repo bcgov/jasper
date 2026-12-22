@@ -1,19 +1,48 @@
 import FamilyDeskOrderDetails from '@/components/documents/FamilyDeskOrderDetails.vue';
+import RichTextEditor from '@/components/shared/RichTextEditor.vue';
 import type { OrderTermTemplate } from '@/types/OrderTermTemplate';
 import type { Editor } from '@tiptap/core';
 import { DOMWrapper, flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { defineComponent, nextTick } from 'vue';
+import { defineComponent, nextTick, ref } from 'vue';
 import draggable from 'vuedraggable';
 import { components, createVuetify } from 'vuetify/dist/vuetify.js';
 import { aliases, mdi } from 'vuetify/iconsets/mdi-svg';
 
 // The Vuetify bundle lets Vitest load the real components without CSS imports.
-const { VAlert, VBtn, VIcon, VList, VListItem, VMenu } = components;
+const {
+  VAlert,
+  VBtn,
+  VCard,
+  VCardActions,
+  VCardText,
+  VCardTitle,
+  VDialog,
+  VIcon,
+  VList,
+  VListItem,
+  VMenu,
+} = components;
 const vuetify = createVuetify({
-  components: { VAlert, VBtn, VIcon, VList, VListItem, VMenu },
+  components: {
+    VAlert,
+    VBtn,
+    VCard,
+    VCardActions,
+    VCardText,
+    VCardTitle,
+    VDialog,
+    VIcon,
+    VList,
+    VListItem,
+    VMenu,
+  },
   icons: { defaultSet: 'mdi', aliases, sets: { mdi } },
   defaults: {
+    VDialog: {
+      scrollStrategy: 'none',
+      transition: false,
+    },
     VMenu: {
       locationStrategy: 'static',
       scrollStrategy: 'none',
@@ -39,12 +68,6 @@ afterEach(() => {
   }
 });
 
-const VTextarea = defineComponent({
-  props: { disabled: Boolean, modelValue: String },
-  emits: ['update:modelValue'],
-  template: '<div />',
-});
-
 const VCheckbox = defineComponent({
   props: { disabled: Boolean, modelValue: Boolean },
   emits: ['update:modelValue'],
@@ -67,38 +90,70 @@ const templateText =
 type Editable = HTMLElement & { editor: Editor };
 
 function mountForm(
-  templates: Promise<OrderTermTemplate[]> = Promise.resolve([])
+  templates: Promise<OrderTermTemplate[]> = Promise.resolve([]),
+  { nested = false } = {}
 ) {
   const getOrderTermTemplates = vi.fn(() => templates);
-  const wrapper = mount(FamilyDeskOrderDetails, {
+  const options = {
     attachTo: document.body,
     global: {
       provide: { orderService: { getOrderTermTemplates } },
-      components: { VTextarea, VCheckbox },
+      components: { VCheckbox },
       plugins: [vuetify],
     },
-  });
+  };
+  const host = nested
+    ? mount(
+        defineComponent({
+          components: { FamilyDeskOrderDetails },
+          setup: () => ({ reviewOpen: ref(true) }),
+          template: `
+            <v-dialog v-model="reviewOpen" persistent aria-label="Review order">
+              <FamilyDeskOrderDetails />
+            </v-dialog>
+          `,
+        }),
+        options
+      )
+    : null;
+  const wrapper =
+    host?.getComponent(FamilyDeskOrderDetails) ??
+    mount(FamilyDeskOrderDetails, options);
+  const body = new DOMWrapper(document.body);
   const activator = () =>
     wrapper.get<HTMLButtonElement>('button[aria-haspopup="menu"]');
   const menu = () =>
-    new DOMWrapper(document.body).get(
-      `[id="${activator().attributes('aria-controls')}"] [role="menu"]`
-    );
+    body.get(`[id="${activator().attributes('aria-controls')}"] [role="menu"]`);
   const menuItems = () => menu().findAll<HTMLElement>('[role="menuitem"]');
-  const comments = wrapper.getComponent(VTextarea);
   const clerk = wrapper.getComponent(VCheckbox);
   const list = wrapper.getComponent(draggable);
   const unmount = () => {
-    wrapper.unmount();
+    (host ?? wrapper).unmount();
     mountedForms.delete(unmount);
   };
   mountedForms.add(unmount);
+  const editor = (label: string) => {
+    const field = wrapper
+      .findAllComponents(RichTextEditor)
+      .find((field) => field.props('label') === label);
+    if (!field) throw new Error(`Missing ${label} editor.`);
+    return field.get<Editable>('[role="textbox"]');
+  };
   const editors = () => wrapper.findAll<Editable>('[role="textbox"]');
   const terms = () => list.findAll<Editable>('[role="textbox"]');
   const addButton = () =>
     wrapper.get<HTMLButtonElement>('[aria-label="Add term"]');
   const deleteButton = (position: number) =>
     list.get<HTMLButtonElement>(`[aria-label="Delete term ${position}"]`);
+  const deleteDialog = () =>
+    body.find('[role="dialog"].v-overlay--active[aria-labelledby]');
+  const deleteDialogButton = (label: 'Cancel' | 'Delete') => {
+    const button = deleteDialog()
+      .findAll<HTMLButtonElement>('button')
+      .find((button) => button.text() === label);
+    if (!button) throw new Error(`Missing ${label} button in delete dialog.`);
+    return button;
+  };
   const add = async () => {
     await addButton().trigger('click');
     await flushPromises();
@@ -118,13 +173,15 @@ function mountForm(
     getOrderTermTemplates,
     activator,
     menuItems,
-    comments,
     clerk,
     list,
+    editor,
     editors,
     terms,
     addButton,
     deleteButton,
+    deleteDialog,
+    deleteDialogButton,
     add,
     insertFirstTemplate,
     reverseTerms,
@@ -150,6 +207,7 @@ describe('FamilyDeskOrderDetails', () => {
       'D1 \u2014 File a copy',
     ]);
     expect(terms()).toHaveLength(0);
+    expect(wrapper.vm.hasContent()).toBe(false);
     expect(wrapper.vm.validate()).toBe(true);
     expect(wrapper.vm.getValues()).toEqual({
       comments: '',
@@ -160,6 +218,41 @@ describe('FamilyDeskOrderDetails', () => {
         isClerkToSign: false,
       },
     });
+  });
+
+  it.each(['Comments for Registry', 'Reasons', 'Directions', 'Term 1'])(
+    'detects meaningful content in %s without validating empty terms',
+    async (label) => {
+      const { wrapper, editor, add } = mountForm();
+      await add();
+      await add();
+
+      expect(wrapper.vm.hasContent()).toBe(false);
+      const { editor: field } = editor(label).element;
+      field.commands.setContent('<p><strong>Draft.</strong></p>');
+      expect(wrapper.vm.hasContent()).toBe(true);
+      field.commands.clearContent();
+      expect(wrapper.vm.hasContent()).toBe(false);
+      await nextTick();
+      expect(wrapper.text()).not.toContain('Enter a term or delete it.');
+    }
+  );
+
+  it('ignores whitespace and empty formatting but counts clerk authorization', async () => {
+    const { wrapper, editor, clerk, add } = mountForm();
+    await add();
+    editor('Comments for Registry').element.editor.commands.setContent(
+      '<p><em>&nbsp;</em></p>'
+    );
+    editor('Term 1').element.editor.commands.setContent(
+      '<ol><li><p><strong></strong></p></li></ol>'
+    );
+    expect(wrapper.vm.hasContent()).toBe(false);
+
+    clerk.vm.$emit('update:modelValue', true);
+    expect(wrapper.vm.hasContent()).toBe(true);
+    clerk.vm.$emit('update:modelValue', false);
+    expect(wrapper.vm.hasContent()).toBe(false);
   });
 
   it('shows an unavailable menu item when there are no predefined terms', async () => {
@@ -211,9 +304,11 @@ describe('FamilyDeskOrderDetails', () => {
     });
     const error = new Error('Unavailable');
     const logError = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const { wrapper, activator, editors, terms, add } = mountForm(pending);
+    const { wrapper, activator, editor, terms, add } = mountForm(pending);
     await flushPromises();
-    editors()[0].element.editor.commands.setContent('<p>Before failure.</p>');
+    editor('Reasons').element.editor.commands.setContent(
+      '<p>Before failure.</p>'
+    );
     await add();
     terms()[0].element.editor.commands.setContent('<p>First manual term.</p>');
 
@@ -230,7 +325,9 @@ describe('FamilyDeskOrderDetails', () => {
     await activator().trigger('keydown', { key: 'ArrowDown' });
     expect(activator().attributes('aria-expanded')).toBe('false');
     expect(terms()).toHaveLength(1);
-    editors()[1].element.editor.commands.setContent('<p>After failure.</p>');
+    editor('Directions').element.editor.commands.setContent(
+      '<p>After failure.</p>'
+    );
     await add();
     terms()[1].element.editor.commands.setContent('<p>Second manual term.</p>');
     expect(wrapper.vm.getValues().deskOrderDetails).toEqual({
@@ -249,6 +346,7 @@ describe('FamilyDeskOrderDetails', () => {
     await flushPromises();
     await insertFirstTemplate();
     expect(terms()).toHaveLength(1);
+    expect(wrapper.vm.hasContent()).toBe(true);
     expect(activator().attributes('aria-expanded')).toBe('false');
     expect(document.activeElement).toBe(terms()[0].element);
     await vi.runAllTimersAsync();
@@ -289,7 +387,14 @@ describe('FamilyDeskOrderDetails', () => {
 
   it('appends, scrolls and focuses a blank term, and removes only the chosen editor', async () => {
     const scroll = vi.spyOn(Element.prototype, 'scrollIntoView');
-    const { wrapper, add, terms, deleteButton } = mountForm();
+    const {
+      wrapper,
+      add,
+      terms,
+      deleteButton,
+      deleteDialog,
+      deleteDialogButton,
+    } = mountForm();
     await add();
     const first = terms()[0];
     first.element.editor.commands.setContent('<p>First term.</p>');
@@ -307,18 +412,132 @@ describe('FamilyDeskOrderDetails', () => {
     expect(wrapper.vm.validate()).toBe(false);
 
     await deleteButton(2).trigger('click');
+    expect(deleteDialog().text().replace(/\s+/g, ' ')).toContain(
+      'Are you sure you want to delete Term 2? Any changes you have made to this term will be lost.'
+    );
+    expect(terms()[1].element).toBe(second.element);
+    await deleteDialogButton('Delete').trigger('click');
+    expect(deleteDialog().exists()).toBe(false);
     expect(terms()[0].element).toBe(first.element);
     expect(wrapper.vm.getValues().deskOrderDetails.orderTerms).toEqual([
       'First term.',
     ]);
     expect(wrapper.vm.validate()).toBe(true);
     await deleteButton(1).trigger('click');
+    expect(terms()).toHaveLength(1);
+    await deleteDialogButton('Delete').trigger('click');
     expect(terms()).toHaveLength(0);
     expect(wrapper.vm.validate()).toBe(true);
   });
 
-  it('keeps content and validation with the same editors after reordering', async () => {
-    const { wrapper, add, terms, reverseTerms } = mountForm();
+  it('confirms deletion of a predefined middle term without changing the remaining editors', async () => {
+    const form = mountForm(Promise.resolve([template]));
+    await flushPromises();
+    await form.add();
+    await form.insertFirstTemplate();
+    await form.add();
+    const [first, middle, last] = form.terms();
+    first.element.editor.commands.setContent(
+      '<p><strong>First</strong> term.</p>'
+    );
+    expect(form.wrapper.vm.validate()).toBe(false);
+    await nextTick();
+
+    await form.deleteButton(2).trigger('click');
+    expect(form.deleteDialog().text()).toContain('Delete Term');
+    expect(form.terms()).toHaveLength(3);
+    expect(form.terms()[0].element).toBe(first.element);
+    expect(form.terms()[1].element).toBe(middle.element);
+    expect(form.terms()[2].element).toBe(last.element);
+    expect(middle.get('strong').text()).toBe('File');
+    const confirm = form.deleteDialogButton('Delete');
+    expect(confirm.element.type).toBe('button');
+    await Promise.all([confirm.trigger('click'), confirm.trigger('click')]);
+
+    expect(form.deleteDialog().exists()).toBe(false);
+    expect(form.terms()).toHaveLength(2);
+    expect(form.terms()[0].element).toBe(first.element);
+    expect(form.terms()[1].element).toBe(last.element);
+    expect(first.get('strong').text()).toBe('First');
+    expect(last.attributes('aria-invalid')).toBe('true');
+    expect(form.wrapper.vm.getValues().deskOrderDetails.orderTerms).toEqual([
+      'First term.',
+      '',
+    ]);
+  });
+
+  it('cancels deletion of an edited predefined term without losing content or validation', async () => {
+    const form = mountForm(Promise.resolve([template]));
+    await flushPromises();
+    await form.insertFirstTemplate();
+    await form.add();
+    const [edited, blank] = form.terms();
+    edited.element.editor.commands.setContent('<p><em>Edited</em> term.</p>');
+    expect(form.wrapper.vm.validate()).toBe(false);
+    await nextTick();
+
+    await form.deleteButton(1).trigger('click');
+    expect(form.deleteDialog().text()).toContain('delete Term 1?');
+    const cancel = form.deleteDialogButton('Cancel');
+    expect(cancel.element.type).toBe('button');
+    await cancel.trigger('click');
+
+    expect(form.deleteDialog().exists()).toBe(false);
+    expect(form.terms()[0].element).toBe(edited.element);
+    expect(form.terms()[1].element).toBe(blank.element);
+    expect(edited.get('em').text()).toBe('Edited');
+    expect(blank.attributes('aria-invalid')).toBe('true');
+    expect(form.wrapper.vm.getValues().deskOrderDetails.orderTerms).toEqual([
+      'Edited term.',
+      '',
+    ]);
+    await form.deleteButton(2).trigger('click');
+    expect(form.deleteDialog().text()).toContain('delete Term 2?');
+  });
+
+  it.each(['Escape', 'the scrim'])(
+    'dismisses with %s without deleting the term or closing the parent dialog',
+    async (dismissal) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const form = mountForm(Promise.resolve([]), { nested: true });
+      await form.add();
+      const [term] = form.terms();
+      term.element.editor.commands.setContent('<p>Keep this term.</p>');
+
+      await form.deleteButton(1).trigger('click');
+      await vi.runAllTimersAsync();
+      if (dismissal === 'Escape') {
+        await form.deleteDialogButton('Cancel').trigger('keydown', {
+          key: 'Escape',
+        });
+      } else {
+        const scrim = form.deleteDialog().get('.v-overlay__scrim');
+        await scrim.trigger('mousedown');
+        await scrim.trigger('click');
+      }
+      await vi.runAllTimersAsync();
+
+      expect(form.deleteDialog().exists()).toBe(false);
+      expect(
+        document.querySelector('[aria-label="Review order"].v-overlay--active')
+      ).not.toBeNull();
+      expect(form.terms()[0].element).toBe(term.element);
+      expect(form.wrapper.vm.getValues().deskOrderDetails.orderTerms).toEqual([
+        'Keep this term.',
+      ]);
+    }
+  );
+
+  it('keeps content and validation with the same editors after reordering and deletes by identity', async () => {
+    const {
+      wrapper,
+      add,
+      terms,
+      reverseTerms,
+      deleteButton,
+      deleteDialog,
+      deleteDialogButton,
+    } = mountForm();
     await add();
     await add();
     const [invalid, valid] = terms();
@@ -353,18 +572,69 @@ describe('FamilyDeskOrderDetails', () => {
     expect(wrapper.vm.getValues().deskOrderDetails.orderTerms[1]).toBe(
       'Corrected term.'
     );
+
+    await deleteButton(2).trigger('click');
+    expect(deleteDialog().text()).toContain('delete Term 2?');
+    await reverseTerms();
+    await deleteButton(2).trigger('click');
+    expect(deleteDialog().text()).toContain('delete Term 1?');
+    await deleteDialogButton('Delete').trigger('click');
+    expect(terms()).toHaveLength(1);
+    expect(terms()[0].element).toBe(valid.element);
+    expect(wrapper.vm.getValues().deskOrderDetails.orderTerms).toEqual([
+      'Jos\u00e9 files a copy.\nKeep the original.',
+    ]);
   });
 
-  it('exposes comments and clerk authorization and starts fresh after remounting', async () => {
-    const { wrapper, comments, clerk, editors, add, unmount } = mountForm();
+  it('dismisses the confirmation if its target no longer exists', async () => {
+    const form = mountForm();
+    await form.add();
+    await form.add();
+    const [, remaining] = form.terms();
+    await form.deleteButton(1).trigger('click');
+    const confirm = form.deleteDialogButton('Delete');
+
+    form.list.vm.$emit(
+      'update:modelValue',
+      form.list.props('modelValue').slice(1)
+    );
+    await confirm.trigger('click');
+
+    expect(form.deleteDialog().exists()).toBe(false);
+    expect(form.terms()).toHaveLength(1);
+    expect(form.terms()[0].element).toBe(remaining.element);
+    await form.deleteButton(1).trigger('click');
+    expect(form.deleteDialog().text()).toContain('delete Term 1?');
+  });
+
+  it('edits formatted registry comments, exposes plain text, and starts fresh after remounting', async () => {
+    const { wrapper, editor, clerk, add, deleteButton, unmount } = mountForm();
     await add();
-    comments.vm.$emit('update:modelValue', 'For the registry.\nSecond line.');
+    const comments = editor('Comments for Registry');
+    comments.element.editor.commands.setContent(
+      '<p><strong>Notify Jos\u00e9.</strong></p><ol><li>Keep a copy.</li></ol>'
+    );
+    comments.element.focus();
+    await nextTick();
+    expect(
+      wrapper.get(`[id="${comments.attributes('aria-labelledby')}"]`).text()
+    ).toBe('Comments for Registry');
+    expect(
+      wrapper
+        .get('[aria-label="Comments for Registry formatting"]')
+        .find('button[aria-label="Bold"]')
+        .exists()
+    ).toBe(true);
+    expect(comments.get('strong').text()).toBe('Notify Jos\u00e9.');
     clerk.vm.$emit('update:modelValue', true);
-    editors()[0].element.editor.commands.setContent('<p>Entered reasons.</p>');
+    editor('Reasons').element.editor.commands.setContent(
+      '<p>Entered reasons.</p>'
+    );
     expect(wrapper.vm.getValues()).toMatchObject({
-      comments: 'For the registry.\nSecond line.',
+      comments: 'Notify Jos\u00e9.\n1. Keep a copy.',
       deskOrderDetails: { reasons: 'Entered reasons.', isClerkToSign: true },
     });
+    await deleteButton(1).trigger('click');
     unmount();
 
     const remounted = mountForm();
@@ -379,6 +649,8 @@ describe('FamilyDeskOrderDetails', () => {
       },
     });
     expect(remounted.getOrderTermTemplates).toHaveBeenCalledTimes(1);
+    await remounted.add();
+    expect(remounted.deleteDialog().exists()).toBe(false);
   });
 
   it('disables every editing control and prevents collection changes while disabled', async () => {
@@ -386,16 +658,19 @@ describe('FamilyDeskOrderDetails', () => {
     await flushPromises();
     await form.insertFirstTemplate();
     await form.add();
+    await form.deleteButton(1).trigger('click');
+    const confirm = form.deleteDialogButton('Delete');
     await form.wrapper.setProps({ disabled: true });
 
-    expect(form.comments.props('disabled')).toBe(true);
+    expect(form.editor('Comments for Registry').element.editor.isEditable).toBe(
+      false
+    );
     expect(form.clerk.props('disabled')).toBe(true);
     expect(form.activator().element.disabled).toBe(true);
     expect(form.addButton().element.disabled).toBe(true);
     expect(form.deleteButton(1).element.disabled).toBe(true);
     expect(form.deleteButton(2).element.disabled).toBe(true);
     expect(form.list.vm.$attrs.disabled).toBe(true);
-    expect(form.editors()).toHaveLength(4);
     for (const editor of form.editors()) {
       expect(editor.attributes('contenteditable')).toBe('false');
     }
@@ -404,11 +679,15 @@ describe('FamilyDeskOrderDetails', () => {
     await form.activator().trigger('click');
     await form.activator().trigger('keydown', { key: 'ArrowDown' });
     expect(form.activator().attributes('aria-expanded')).toBe('false');
+    await confirm.trigger('click');
     await form.deleteButton(1).trigger('click');
+    expect(form.deleteDialog().exists()).toBe(false);
     await form.reverseTerms();
     expect(form.wrapper.vm.getValues().deskOrderDetails.orderTerms).toEqual([
       templateText,
       '',
     ]);
+    await form.wrapper.setProps({ disabled: false });
+    expect(form.deleteDialog().exists()).toBe(false);
   });
 });

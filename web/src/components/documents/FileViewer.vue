@@ -507,8 +507,9 @@
       return;
     }
 
-    // If the user 'submitted' the Order and did not upload a supporting document, export the flattened PDF
+    // Export only for submissions that use the viewer PDF.
     if (
+      !orderReview.deskOrderDetails &&
       (orderReview.status === OrderReviewStatus.Approved ||
         orderReview.status === OrderReviewStatus.OrderMade) &&
       !orderReview.supportingDocumentData

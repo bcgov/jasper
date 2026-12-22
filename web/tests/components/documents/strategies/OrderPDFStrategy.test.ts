@@ -471,6 +471,34 @@ describe('OrderPDFStrategy', () => {
   });
 
   describe('reviewOrder', () => {
+    it('forwards document-free structured OrderMade details to the order service', async () => {
+      const strategy = new OrderPDFStrategy();
+      const review: OrderReview = {
+        comments: 'Registry comment',
+        signed: false,
+        status: OrderReviewStatus.OrderMade,
+        documentData: '',
+        supportingDocumentData: '',
+        deskOrderDetails: {
+          reasons: 'Example reasons.',
+          directions: '',
+          orderTerms: ['File the order.'],
+          isClerkToSign: false,
+        },
+      };
+      const expected = structuredClone(review);
+
+      await strategy.reviewOrder(review);
+
+      expect(mockOrderService.review).toHaveBeenCalledWith('123', expected);
+      expect(review).toStrictEqual(expected);
+      expect(mockSnackbarStore.showSnackbar).toHaveBeenCalledWith(
+        'The order has been submitted.',
+        'success',
+        '✅ Submitted!'
+      );
+    });
+
     it('approves order successfully and shows success snackbar', async () => {
       const strategy = new OrderPDFStrategy();
       const review: OrderReview = {

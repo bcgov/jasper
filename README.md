@@ -25,6 +25,8 @@ Startup seeds `order_term_templates` only if it is empty; it does not repair or 
 
 `PATCH /api/orders/{id}/review` accepts optional `deskOrderDetails` for unsigned Provincial Court Family Desk Orders (`PFM`). The assigned judge must have `USE_FAMILY_DESK_ORDER_EDITOR`, the status must be `OrderMade`, and the request must not include signed or supporting document data. Omit `deskOrderDetails` (or send `null`) to use the existing document review workflows.
 
+In the Review Application dialog, judges with this permission use the structured editor instead of uploading a Word document for an unsigned `PFM` order. Signed orders continue through the PDF workflow.
+
 Send plain text in `comments`, `deskOrderDetails.reasons`, `deskOrderDetails.directions`, and each string in `deskOrderDetails.orderTerms`. Sections may be omitted and the terms array may be empty, but supplied terms cannot be blank. JASPER prepares the text for CSO before accepting the review and sequences terms in array order. Set `deskOrderDetails.isClerkToSign` for Rule 169 designation.
 
 The structured review MongoDB round-trip test is opt-in. Set `JASPER_STRUCTURED_ORDER_TEST_MONGO_PORT` to the port of a dedicated loopback test MongoDB instance before running `StructuredOrderMongoTests`. The test creates and drops its own uniquely named database.

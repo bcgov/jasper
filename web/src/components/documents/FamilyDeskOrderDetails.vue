@@ -1,13 +1,9 @@
 <template>
   <div class="d-flex flex-column ga-4">
-    <v-textarea
+    <RichTextEditor
+      ref="commentsEditor"
       v-model="comments"
       label="Comments for Registry"
-      rows="4"
-      auto-grow
-      clearable
-      variant="outlined"
-      hide-details
       :disabled="disabled"
     />
 
@@ -104,26 +100,69 @@
               "
               @update:model-value="updateTerm(element, $event)"
             />
-            <v-icon
-              class="term-drag-handle mt-6"
-              :class="{ 'term-drag-handle--enabled': !disabled }"
-              :icon="mdiDragVertical"
-              aria-hidden="true"
-            />
-            <v-btn
-              class="mt-4"
-              type="button"
-              :icon="mdiDeleteOutline"
-              :aria-label="`Delete term ${index + 1}`"
-              variant="text"
-              density="comfortable"
-              :disabled="disabled"
-              @click="removeTerm(element.id)"
-            />
+            <div class="d-flex align-center ga-2 mt-4">
+              <v-icon
+                class="term-drag-handle"
+                :class="{ 'term-drag-handle--enabled': !disabled }"
+                :icon="mdiDragVertical"
+                size="24"
+                aria-hidden="true"
+              />
+              <v-btn
+                type="button"
+                icon
+                :aria-label="`Delete term ${index + 1}`"
+                aria-haspopup="dialog"
+                variant="text"
+                density="comfortable"
+                :disabled="disabled"
+                @click="requestTermDeletion(element.id, $event)"
+              >
+                <v-icon :icon="mdiDeleteOutline" size="24" />
+              </v-btn>
+            </div>
           </div>
         </template>
       </draggable>
     </div>
+
+    <v-dialog
+      :model-value="pendingDeleteTermNumber > 0 && !disabled"
+      :aria-labelledby="`${deleteTermDialogId}-title`"
+      :aria-describedby="`${deleteTermDialogId}-message`"
+      width="auto"
+      @update:model-value="!$event && closeDeleteTermDialog()"
+      @after-enter="focusDeleteCancelButton"
+    >
+      <v-card max-width="400" class="p-3">
+        <v-card-title :id="`${deleteTermDialogId}-title`">
+          Delete Term
+        </v-card-title>
+        <v-card-text :id="`${deleteTermDialogId}-message`">
+          Are you sure you want to delete Term {{ pendingDeleteTermNumber }}?
+          Any changes you have made to this term will be lost.
+        </v-card-text>
+        <v-card-actions>
+          <v-btn
+            ref="deleteCancelButton"
+            type="button"
+            variant="outlined"
+            @click="closeDeleteTermDialog"
+          >
+            Cancel
+          </v-btn>
+          <v-btn
+            type="button"
+            color="error"
+            variant="text"
+            :disabled="disabled || pendingDeleteTermNumber === 0"
+            @click="confirmTermDeletion"
+          >
+            Delete
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
 
     <v-checkbox
       v-model="isClerkToSign"
@@ -147,7 +186,9 @@
     onMounted,
     ref,
     shallowRef,
+    useId,
     useTemplateRef,
+    watch,
   } from 'vue';
   import draggable from 'vuedraggable';
 
@@ -164,6 +205,13 @@
   const directions = ref('');
   const isClerkToSign = ref(false);
   const terms = ref<TermEntry[]>([]);
+  const pendingDeleteTermId = ref<number | null>(null);
+  const pendingDeleteTermNumber = computed(
+    () => terms.value.findIndex(({ id }) => id === pendingDeleteTermId.value) + 1
+  );
+  const deleteTermDialogId = useId();
+  const deleteCancelButton =
+    useTemplateRef<ComponentPublicInstance>('deleteCancelButton');
   const templates = shallowRef<OrderTermTemplate[]>([]);
   const templatesLoading = ref(true);
   const templatesFailed = ref(false);
@@ -172,11 +220,20 @@
   );
 
   type Editor = InstanceType<typeof RichTextEditor>;
+  const commentsEditor = useTemplateRef<Editor>('commentsEditor');
   const reasonsEditor = useTemplateRef<Editor>('reasonsEditor');
   const directionsEditor = useTemplateRef<Editor>('directionsEditor');
   const termEditors = new Map<number, Editor>();
   let nextTermId = 0;
   let validationRequested = false;
+  let deleteTermTrigger: HTMLButtonElement | null = null;
+
+  watch(
+    [() => props.disabled, pendingDeleteTermNumber],
+    ([disabled, termNumber]) => {
+      if (disabled || termNumber === 0) closeDeleteTermDialog();
+    }
+  );
 
   onMounted(async () => {
     try {
@@ -231,6 +288,47 @@
     }
   }
 
+  function requestTermDeletion(id: number, event: MouseEvent) {
+    if (props.disabled || pendingDeleteTermId.value !== null) return;
+    if (terms.value.some((term) => term.id === id)) {
+      if (event.currentTarget instanceof HTMLButtonElement) {
+        deleteTermTrigger = event.currentTarget;
+      }
+      pendingDeleteTermId.value = id;
+    }
+  }
+
+  function closeDeleteTermDialog() {
+    const trigger = deleteTermTrigger;
+    deleteTermTrigger = null;
+    pendingDeleteTermId.value = null;
+    if (trigger) {
+      void nextTick(() => {
+        if (
+          pendingDeleteTermId.value === null &&
+          trigger.isConnected &&
+          !trigger.disabled
+        ) {
+          trigger.focus({ preventScroll: true });
+        }
+      });
+    }
+  }
+
+  function focusDeleteCancelButton() {
+    const button: unknown = deleteCancelButton.value?.$el;
+    if (button instanceof HTMLButtonElement) {
+      button.focus({ preventScroll: true });
+    }
+  }
+
+  function confirmTermDeletion() {
+    const id = pendingDeleteTermId.value;
+    const hasTarget = pendingDeleteTermNumber.value > 0;
+    closeDeleteTermDialog();
+    if (id !== null && hasTarget) removeTerm(id);
+  }
+
   function removeTerm(id: number) {
     if (!props.disabled) {
       terms.value = terms.value.filter((term) => term.id !== id);
@@ -249,6 +347,16 @@
     return terms.value.every((term) => !term.invalid);
   }
 
+  function hasContent(): boolean {
+    return (
+      isClerkToSign.value ||
+      [commentsEditor.value, reasonsEditor.value, directionsEditor.value].some(
+        (editor) => editor?.isEmpty() === false
+      ) ||
+      terms.value.some(({ id }) => termEditors.get(id)?.isEmpty() === false)
+    );
+  }
+
   function readText(editor: Editor | null | undefined): string {
     if (!editor) throw new Error('Desk order editor is not mounted.');
     return editor.getPlainText();
@@ -256,7 +364,7 @@
 
   function getValues() {
     return {
-      comments: comments.value,
+      comments: readText(commentsEditor.value),
       deskOrderDetails: {
         reasons: readText(reasonsEditor.value),
         directions: readText(directionsEditor.value),
@@ -266,7 +374,7 @@
     };
   }
 
-  defineExpose({ validate, getValues });
+  defineExpose({ validate, getValues, hasContent });
 </script>
 
 <style scoped>

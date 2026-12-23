@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -17,6 +18,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Console;
 using Microsoft.OpenApi.Models;
 using Newtonsoft.Json;
@@ -229,10 +231,48 @@ namespace Scv.Api
         }
 
         // This method gets called by the runtime. Use this method to configure the HTTP request pipeline.
-        public void Configure(IApplicationBuilder app, IWebHostEnvironment env)
+        public void Configure(IApplicationBuilder app, IWebHostEnvironment env, ILogger<Startup> logger)
         {
             // Configure DateTimeExtensions to use the service provider
             DateTimeExtensions.Configure(app.ApplicationServices);
+
+            app.Use(async (context, next) =>
+            {
+                var traceIdentifier = Http504Diagnostics.GetTraceIdentifier(context, logger);
+                if (traceIdentifier == null)
+                {
+                    await next(context);
+                    return;
+                }
+
+                var pipeline = new Http504Diagnostics.PipelineOutcome();
+                context.Features.Set(pipeline);
+                var start = Stopwatch.GetTimestamp();
+                var outcome = "Exceptional";
+                try
+                {
+                    await next(context);
+                    outcome = pipeline.Outcome;
+                }
+                catch (OperationCanceledException)
+                {
+                    outcome = "Cancelled";
+                    throw;
+                }
+                finally
+                {
+                    context.Features.Set<Http504Diagnostics.PipelineOutcome>(null);
+                    var requestAborted = context.RequestAborted.IsCancellationRequested;
+                    if (outcome == "Completed" && requestAborted)
+                    {
+                        outcome = "Cancelled";
+                    }
+
+                    logger.LogDebug("504 Diagnostic: Request pipeline finished {TraceIdentifier} {ElapsedMilliseconds} ms {Outcome} API status {ApiStatusCode} response started {ResponseStarted} request aborted {RequestAborted}",
+                        traceIdentifier, Stopwatch.GetElapsedTime(start).TotalMilliseconds, outcome,
+                        context.Response.StatusCode, context.Response.HasStarted, requestAborted);
+                }
+            });
 
             // Use the new exception handler
             app.UseExceptionHandler();
@@ -242,16 +282,41 @@ namespace Scv.Api
                 app.UseDeveloperExceptionPage();
             }
 
-            app.Use((context, next) =>
+            app.Use(async (context, next) =>
             {
-                context.Request.EnableBuffering();
-                context.Request.Scheme = "https";
-                if (context.Request.Headers.ContainsKey("X-Forwarded-Host") && !env.IsDevelopment())
+                var pipeline = context.Features.Get<Http504Diagnostics.PipelineOutcome>();
+                if (pipeline != null)
                 {
-                    var baseUrl = context.Request.Headers["X-Base-Href"].ToString();
-                    context.Request.PathBase = new PathString(baseUrl[..^1]);
+                    logger.LogDebug("504 Diagnostic: Request received {Method} {Path} {TraceIdentifier}",
+                        context.Request.Method, context.Request.Path.Value, context.TraceIdentifier);
                 }
-                return next();
+
+                // Record exceptions before the outer exception handlers can turn them into responses.
+                var failureOutcome = "Exceptional";
+                try
+                {
+                    context.Request.EnableBuffering();
+                    context.Request.Scheme = "https";
+                    if (context.Request.Headers.ContainsKey("X-Forwarded-Host") && !env.IsDevelopment())
+                    {
+                        var baseUrl = context.Request.Headers["X-Base-Href"].ToString();
+                        context.Request.PathBase = new PathString(baseUrl[..^1]);
+                    }
+                    await next(context);
+                    failureOutcome = null;
+                }
+                catch (OperationCanceledException)
+                {
+                    failureOutcome = "Cancelled";
+                    throw;
+                }
+                finally
+                {
+                    if (failureOutcome != null && pipeline != null)
+                    {
+                        pipeline.Outcome = failureOutcome;
+                    }
+                }
             });
 
             app.UseForwardedHeaders();
@@ -286,6 +351,15 @@ namespace Scv.Api
             app.UseRouting();
 
             app.UseAuthentication();
+            app.Use((context, next) =>
+            {
+                if (context.Features.Get<Http504Diagnostics.PipelineOutcome>() != null)
+                {
+                    logger.LogDebug("504 Diagnostic: Default authentication middleware finished {TraceIdentifier}",
+                        context.TraceIdentifier);
+                }
+                return next(context);
+            });
             app.UseAuthorization();
 
             var connectionString = Configuration.GetValue<string>("DatabaseConnectionString");
@@ -296,6 +370,35 @@ namespace Scv.Api
                     Authorization = [new HangFireDashboardAuthorizationFilter()]
                 });
             }
+
+            app.Use(async (context, next) =>
+            {
+                if (context.Features.Get<Http504Diagnostics.PipelineOutcome>() == null || context.GetEndpoint() == null)
+                {
+                    await next(context);
+                    return;
+                }
+
+                var traceIdentifier = context.TraceIdentifier;
+                logger.LogDebug("504 Diagnostic: Authorization passed; downstream endpoint execution started {TraceIdentifier}",
+                    traceIdentifier);
+                var outcome = "Exceptional";
+                try
+                {
+                    await next(context);
+                    outcome = context.RequestAborted.IsCancellationRequested ? "Cancelled" : "Completed";
+                }
+                catch (OperationCanceledException)
+                {
+                    outcome = "Cancelled";
+                    throw;
+                }
+                finally
+                {
+                    logger.LogDebug("504 Diagnostic: Downstream endpoint execution finished {TraceIdentifier} {Outcome}",
+                        traceIdentifier, outcome);
+                }
+            });
 
             app.UseEndpoints(endpoints =>
             {

@@ -1,5 +1,6 @@
 using LazyCache.Providers;
 using LazyCache;
+using FluentAssertions;
 using MapsterMapper;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
@@ -385,6 +386,66 @@ public class AuthenticationServiceCollectionExtensionTests
     }
 
     [Theory]
+    [InlineData(true, "Succeeded")]
+    [InlineData(false, "ReturnedError")]
+    public async Task ValidatePrincipal_LogsRefreshOutcomeWithoutTokenData(bool refreshSucceeds, string outcome)
+    {
+        const string traceIdentifier = "refresh-trace";
+        var responseHandler = new Mock<HttpMessageHandler>();
+        responseHandler.Protected()
+            .Setup<Task<HttpResponseMessage>>("SendAsync", ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>())
+            .ReturnsAsync(new HttpResponseMessage(refreshSucceeds ? HttpStatusCode.OK : HttpStatusCode.BadRequest)
+            {
+                Content = new StringContent(refreshSucceeds
+                    ? """{"expires_in":300,"access_token":"private-access","refresh_token":"private-refresh"}"""
+                    : """{"error":"invalid_grant","error_description":"private-error"}""", Encoding.UTF8, "application/json")
+            });
+        using var client = new HttpClient(responseHandler.Object);
+        var factory = new Mock<IHttpClientFactory>();
+        factory.Setup(f => f.CreateClient(nameof(CookieAuthenticationEvents))).Returns(client);
+        var logger = new Mock<ILogger>();
+        logger.Setup(l => l.IsEnabled(LogLevel.Debug)).Returns(true);
+        using var services = CreateServices(factory.Object, refreshLogger: logger.Object);
+        var cookieScheme = CookieAuthenticationDefaults.AuthenticationScheme;
+        var options = services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>().Get(cookieScheme);
+        var httpContext = new DefaultHttpContext { RequestServices = services, TraceIdentifier = traceIdentifier };
+        httpContext.Request.Method = HttpMethods.Get;
+        httpContext.Request.Path = "/api/cases";
+        var properties = new AuthenticationProperties();
+        properties.StoreTokens([
+            new AuthenticationToken { Name = "expires_at", Value = DateTimeOffset.UtcNow.AddMinutes(-1).ToString("O", CultureInfo.InvariantCulture) },
+            new AuthenticationToken { Name = "refresh_token", Value = "private-original-refresh" }
+        ]);
+        var ticket = new AuthenticationTicket(CreatePrincipal(EncodedGuid, Email, null), properties, cookieScheme);
+        var context = new CookieValidatePrincipalContext(httpContext,
+            new AuthenticationScheme(cookieScheme, null, typeof(CookieAuthenticationHandler)), options, ticket);
+
+        await options.Events.ValidatePrincipal(context);
+
+        context.ShouldRenew.Should().Be(refreshSucceeds);
+        if (refreshSucceeds)
+        {
+            properties.GetTokenValue("refresh_token").Should().Be("private-refresh");
+        }
+        else
+        {
+            context.Principal.Should().BeNull();
+        }
+        responseHandler.Protected().Verify("SendAsync", Times.Once(), ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>());
+        var events = logger.Invocations
+            .Where(i => i.Method.Name == nameof(ILogger.Log) && Equals(i.Arguments[0], LogLevel.Debug) && i.Arguments[3] == null)
+            .Select(i => ((IEnumerable<KeyValuePair<string, object>>)i.Arguments[2]).ToDictionary(p => p.Key, p => p.Value))
+            .ToArray();
+        events.Should().SatisfyRespectively(
+            started => started.Should().HaveCount(3).And
+                .Contain("{OriginalFormat}", "504 Diagnostic: {Operation} started {TraceIdentifier}"),
+            finished => finished.Should().HaveCount(5).And.Contain("Outcome", outcome)
+                .And.Contain("{OriginalFormat}", "504 Diagnostic: {Operation} finished {TraceIdentifier} {ElapsedMilliseconds} ms {Outcome}"));
+        events.Should().AllSatisfy(e => e.Should().Contain("Operation", "Keycloak token renewal")
+            .And.Contain("TraceIdentifier", traceIdentifier));
+    }
+
+    [Theory]
     [InlineData(PcssSyncOutcome.Synchronized)]
     [InlineData(PcssSyncOutcome.NoAccess)]
     [InlineData(PcssSyncOutcome.Failed)]
@@ -536,7 +597,8 @@ public class AuthenticationServiceCollectionExtensionTests
         }
     }
 
-    private ServiceProvider CreateServices(IHttpClientFactory httpClientFactory = null, IJudgeService judgeService = null)
+    private ServiceProvider CreateServices(IHttpClientFactory httpClientFactory = null, IJudgeService judgeService = null,
+        ILogger refreshLogger = null)
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string>
         {
@@ -544,6 +606,7 @@ public class AuthenticationServiceCollectionExtensionTests
             ["Keycloak:Client"] = "jasper",
             ["Keycloak:Secret"] = "test-secret",
             ["Keycloak:PresReqConfId"] = "test-config",
+            ["TokenRefreshThreshold"] = "00:05:00",
             ["MONGODB_CONNECTION_STRING"] = "configured",
             ["Request:PartId"] = "1",
             ["Request:AgencyIdentifierId"] = "1",
@@ -552,6 +615,13 @@ public class AuthenticationServiceCollectionExtensionTests
         }).Build();
         var services = new ServiceCollection();
         services.AddLogging();
+        if (refreshLogger != null)
+        {
+            var loggerFactory = new Mock<ILoggerFactory>();
+            loggerFactory.Setup(f => f.CreateLogger(It.IsAny<string>())).Returns(NullLogger.Instance);
+            loggerFactory.Setup(f => f.CreateLogger("OnValidatePrincipal")).Returns(refreshLogger);
+            services.AddSingleton(loggerFactory.Object);
+        }
         services.AddDataProtection().UseEphemeralDataProtectionProvider();
         services.AddSingleton<IConfiguration>(configuration);
         if (httpClientFactory != null)

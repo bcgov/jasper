@@ -86,13 +86,21 @@ namespace Scv.Api.Infrastructure.Authentication
                         var refreshToken = cookieCtx.Properties.GetTokenValue("refresh_token");
                         var httpClientFactory = cookieCtx.HttpContext.RequestServices.GetRequiredService<IHttpClientFactory>();
                         var httpClient = httpClientFactory.CreateClient(nameof(CookieAuthenticationEvents));
-                        var response = await httpClient.RequestRefreshTokenAsync(new RefreshTokenRequest
+                        var request = new RefreshTokenRequest
                         {
                             Address = configuration.GetNonEmptyValue("Keycloak:Authority") + "/protocol/openid-connect/token",
                             ClientId = configuration.GetNonEmptyValue("Keycloak:Client"),
                             ClientSecret = configuration.GetNonEmptyValue("Keycloak:Secret"),
                             RefreshToken = refreshToken
-                        });
+                        };
+                        var httpContext = cookieCtx.HttpContext;
+                        var logger = Http504Diagnostics.Matches(httpContext.Request)
+                            ? httpContext.RequestServices.GetService<ILoggerFactory>()?.CreateLogger("OnValidatePrincipal")
+                            : null;
+                        var response = await Http504Diagnostics.TimeAsync(logger,
+                            Http504Diagnostics.GetTraceIdentifier(httpContext, logger), "Keycloak token renewal",
+                            () => httpClient.RequestRefreshTokenAsync(request),
+                            result => result.IsError ? "ReturnedError" : "Succeeded");
 
                         if (response.IsError)
                         {

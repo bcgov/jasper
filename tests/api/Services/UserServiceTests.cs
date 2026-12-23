@@ -5,10 +5,12 @@ using System.Linq.Expressions;
 using System.Security.Claims;
 using System.Threading.Tasks;
 using Bogus;
+using FluentAssertions;
 using LazyCache;
 using LazyCache.Providers;
 using Mapster;
 using MapsterMapper;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
@@ -35,6 +37,8 @@ public class UserServiceTests : ServiceTestBase
     private readonly Mock<IRepositoryBase<Role>> _mockRoleRepo;
     private readonly Mock<IPermissionRepository> _mockPermissionRepo;
     private readonly Mock<ILocationService> _mockLocationService;
+    private readonly Mock<ILogger<UserService>> _logger = new();
+    private readonly Mock<IHttpContextAccessor> _httpContextAccessor = new();
     private readonly UserService _userService;
 
     public UserServiceTests()
@@ -50,9 +54,6 @@ public class UserServiceTests : ServiceTestBase
         config.Apply(new AccessControlManagementMapping());
         var mapper = new Mapper(config);
 
-        // ILogger setup
-        var logger = new Mock<ILogger<UserService>>();
-
         _mockUserRepo = new Mock<IRepositoryBase<User>>();
         _mockGroupRepo = new Mock<IRepositoryBase<Group>>();
         _mockRoleRepo = new Mock<IRepositoryBase<Role>>();
@@ -63,12 +64,13 @@ public class UserServiceTests : ServiceTestBase
         _userService = new UserService(
             cachingService,
             mapper,
-            logger.Object,
+            _logger.Object,
             _mockUserRepo.Object,
             _mockGroupRepo.Object,
             _mockRoleRepo.Object,
             _mockPermissionRepo.Object,
-            _mockLocationService.Object);
+            _mockLocationService.Object,
+            _httpContextAccessor.Object);
     }
 
     private static ClaimsPrincipal BuildClaimsPrincipal(int? homeLocationId, params string[] permissions)
@@ -575,7 +577,8 @@ public class UserServiceTests : ServiceTestBase
         await using var context = new UserPersistenceContext(options);
         var repo = new RepositoryBase<User>(context, Mock.Of<IMongoDatabase>());
         var service = new UserService(Mock.Of<IAppCache>(), new Mapper(config), Mock.Of<ILogger<UserService>>(), repo,
-            _mockGroupRepo.Object, _mockRoleRepo.Object, _mockPermissionRepo.Object, _mockLocationService.Object);
+            _mockGroupRepo.Object, _mockRoleRepo.Object, _mockPermissionRepo.Object, _mockLocationService.Object,
+            _httpContextAccessor.Object);
         var user = new User
         {
             FirstName = "Test",
@@ -651,9 +654,18 @@ public class UserServiceTests : ServiceTestBase
         _mockUserRepo.Verify(u => u.GetByIdAsync(fakeId), Times.Once());
     }
 
-    [Fact]
-    public async Task GetByIdWithPermissionsAsync_ShouldReturnUserWithPermissions()
+    [Theory]
+    [InlineData("/api/cases", true)]
+    [InlineData("/api/users", false)]
+    public async Task GetByIdWithPermissionsAsync_ReturnsPermissionsAndLogsTargetQueries(string path, bool shouldLog)
     {
+        const string traceIdentifier = "authorization-trace";
+        var httpContext = new DefaultHttpContext { TraceIdentifier = traceIdentifier };
+        httpContext.Request.Method = HttpMethods.Get;
+        httpContext.Request.Path = path;
+        _httpContextAccessor.SetupGet(a => a.HttpContext).Returns(httpContext);
+        _logger.Setup(l => l.IsEnabled(LogLevel.Debug)).Returns(true);
+
         var groupName = _faker.Lorem.Word();
         var roleName = _faker.Lorem.Word();
         var permissionCode = _faker.Lorem.Word();
@@ -703,11 +715,41 @@ public class UserServiceTests : ServiceTestBase
 
         var result = await _userService.GetByIdWithPermissionsAsync(fakeId);
 
-        Assert.NotNull(result);
-        Assert.Contains(groupName, result.Groups);
-        Assert.Contains(roleName, result.Roles);
-        Assert.Contains(permissionCode, result.Permissions);
+        result.Should().BeEquivalentTo(new
+        {
+            Groups = new[] { groupName },
+            Roles = new[] { roleName },
+            Permissions = new[] { permissionCode }
+        });
         _mockUserRepo.Verify(u => u.GetByIdAsync(fakeId), Times.Once());
+        _mockGroupRepo.Verify(g => g.FindAsync(It.IsAny<Expression<Func<Group, bool>>>()), Times.Once());
+        _mockRoleRepo.Verify(r => r.FindAsync(It.IsAny<Expression<Func<Role, bool>>>()), Times.Exactly(2));
+        _mockPermissionRepo.Verify(p => p.FindAsync(It.IsAny<Expression<Func<Permission, bool>>>()), Times.Once());
+
+        var events = _logger.Invocations
+            .Where(i => i.Method.Name == nameof(ILogger.Log) && Equals(i.Arguments[0], LogLevel.Debug))
+            .Select(i => ((IEnumerable<KeyValuePair<string, object>>)i.Arguments[2]).ToDictionary(p => p.Key, p => p.Value))
+            .ToArray();
+        if (!shouldLog)
+        {
+            events.Should().BeEmpty();
+            return;
+        }
+
+        events.Select(e => e["Operation"]).Should().Equal(
+            "Authorization user retrieval", "Authorization user retrieval",
+            "Authorization group retrieval", "Authorization group retrieval",
+            "Authorization role retrieval", "Authorization role retrieval",
+            "Authorization role permission ID retrieval", "Authorization role permission ID retrieval",
+            "Authorization permission retrieval", "Authorization permission retrieval");
+        events.Should().AllSatisfy(e => e.Should().Contain("TraceIdentifier", traceIdentifier));
+        for (var index = 0; index < events.Length; index += 2)
+        {
+            events[index].Should().HaveCount(3).And
+                .Contain("{OriginalFormat}", "504 Diagnostic: {Operation} started {TraceIdentifier}");
+            events[index + 1].Should().HaveCount(5).And.Contain("Outcome", "Completed")
+                .And.ContainKey("ElapsedMilliseconds");
+        }
     }
 
     [Fact]

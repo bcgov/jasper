@@ -6,7 +6,9 @@ using System.Security.Claims;
 using System.Threading.Tasks;
 using LazyCache;
 using MapsterMapper;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
+using Scv.Api.Infrastructure;
 using Scv.Core.Helpers.Extensions;
 using Scv.Core.Infrastructure;
 using Scv.Db.Models;
@@ -24,7 +26,8 @@ public class UserService(
     IRepositoryBase<Group> groupRepo,
     IRepositoryBase<Role> roleRepo,
     IPermissionRepository permissionRepo,
-    ILocationService locationService
+    ILocationService locationService,
+    IHttpContextAccessor httpContextAccessor
 ) : CrudServiceBase<IRepositoryBase<User>, User, UserDto>(
         cache,
         mapper,
@@ -122,7 +125,9 @@ public class UserService(
 
     public async Task<UserDto> GetByIdWithPermissionsAsync(string userId)
     {
-        var user = await GetByIdAsync(userId);
+        var traceIdentifier = Http504Diagnostics.GetTraceIdentifier(httpContextAccessor.HttpContext, Logger);
+        var user = await Http504Diagnostics.TimeAsync(Logger, traceIdentifier, "Authorization user retrieval",
+            () => GetByIdAsync(userId));
         if (user == null)
         {
             this.Logger.LogInformation("User with id: {UserId} is not found", userId.SanitizeForLog());
@@ -152,7 +157,9 @@ public class UserService(
             return user;
         }
 
-        var groups = (await _groupRepo.FindAsync(g => user.GroupIds.Contains(g.Id)));
+        var traceIdentifier = Http504Diagnostics.GetTraceIdentifier(httpContextAccessor.HttpContext, Logger);
+        var groups = await Http504Diagnostics.TimeAsync(Logger, traceIdentifier, "Authorization group retrieval",
+            () => _groupRepo.FindAsync(g => user.GroupIds.Contains(g.Id)));
         user.Groups = [.. groups.Select(g => g.Name)];
 
         // Get user's role ids from groups if user does not have any direct roles assigned. Works for now until current Groups are
@@ -174,18 +181,21 @@ public class UserService(
         }
 
         // Get all role names
-        var roles = (await _roleRepo.FindAsync(r => user.RoleIds.Contains(r.Id))).Select(r => r.Name).ToList();
+        var roles = (await Http504Diagnostics.TimeAsync(Logger, traceIdentifier, "Authorization role retrieval",
+            () => _roleRepo.FindAsync(r => user.RoleIds.Contains(r.Id)))).Select(r => r.Name).ToList();
         user.Roles = roles;
 
         // Get all permission codes
-        var permissionIds = (await _roleRepo.FindAsync(r => user.RoleIds.Contains(r.Id))).SelectMany(r => r.PermissionIds);
+        var permissionIds = (await Http504Diagnostics.TimeAsync(Logger, traceIdentifier, "Authorization role permission ID retrieval",
+            () => _roleRepo.FindAsync(r => user.RoleIds.Contains(r.Id)))).SelectMany(r => r.PermissionIds);
         if (!permissionIds.Any())
         {
             this.Logger.LogInformation("Role does not have any Permissions.");
             return user;
         }
 
-        var permissions = (await _permissionRepo.FindAsync(p => permissionIds.Contains(p.Id))).Select(p => p.Code).ToList();
+        var permissions = (await Http504Diagnostics.TimeAsync(Logger, traceIdentifier, "Authorization permission retrieval",
+            () => _permissionRepo.FindAsync(p => permissionIds.Contains(p.Id)))).Select(p => p.Code).ToList();
         user.Permissions = permissions;
 
         return user;

@@ -1,9 +1,11 @@
 ﻿using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Tokens;
 using Scv.Api.Controllers;
 using Scv.Api.Infrastructure.Authentication;
@@ -14,7 +16,8 @@ using static Scv.Api.Infrastructure.Authorization.ProviderAuthorizationHandler;
 
 namespace Scv.Api.Infrastructure.Authorization
 {
-    public class ProviderAuthorizationHandler(IUserService userService) : AuthorizationHandler<ProviderRequirement>, IAuthorizationRequirement
+    public class ProviderAuthorizationHandler(IUserService userService, ILogger<ProviderAuthorizationHandler> logger)
+        : AuthorizationHandler<ProviderRequirement>, IAuthorizationRequirement
     {
         private readonly IUserService _userService = userService;
 
@@ -49,7 +52,35 @@ namespace Scv.Api.Infrastructure.Authorization
             UserDto databaseUser = null;
             if (!string.IsNullOrWhiteSpace(userId))
             {
-                databaseUser = await _userService.GetByIdWithPermissionsAsync(userId);
+                string requestPath = null;
+                string traceIdentifier = null;
+                Stopwatch stopwatch = null;
+                if (context.Resource is HttpContext diagnosticContext
+                    && Http504Diagnostics.Matches(diagnosticContext.Request)
+                    && logger.IsEnabled(LogLevel.Debug))
+                {
+                    requestPath = diagnosticContext.Request.Path.Value;
+                    traceIdentifier = diagnosticContext.TraceIdentifier;
+                    logger.LogDebug("504 Diagnostic: Authorization user lookup started {Path} {TraceIdentifier}",
+                        requestPath, traceIdentifier);
+                    stopwatch = Stopwatch.StartNew();
+                }
+
+                var completedNormally = false;
+                try
+                {
+                    databaseUser = await _userService.GetByIdWithPermissionsAsync(userId);
+                    completedNormally = true;
+                }
+                finally
+                {
+                    if (stopwatch != null)
+                    {
+                        logger.LogDebug("504 Diagnostic: Authorization user lookup finished {Path} {TraceIdentifier} {ElapsedMilliseconds} ms {Outcome}",
+                            requestPath, traceIdentifier, stopwatch.ElapsedMilliseconds, completedNormally ? "Completed" : "Exceptional");
+                    }
+                }
+
                 if (databaseUser == null || (!isRequestAccess && context.User.HasChanged(databaseUser)))
                 {
                     context.Fail(new AuthorizationFailureReason(this, "User claims changed since last authentication."));

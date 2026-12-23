@@ -204,6 +204,12 @@ namespace Scv.Api.Infrastructure
                     logger.LogInformation("MongoDB TLS custom root certificate configured from MONGODB_TLS_PEM.");
                 }
 
+                if (string.Equals(configuration["DEPLOYMENT_ENVIRONMENT"], "lz-dev", StringComparison.OrdinalIgnoreCase))
+                {
+                    var httpContextAccessor = m.GetRequiredService<IHttpContextAccessor>();
+                    settings.ClusterConfigurator += cluster => Mongo504Diagnostics.Subscribe(cluster, logger, httpContextAccessor);
+                }
+
                 var client = new MongoClient(settings);
 
                 logger.LogInformation("MongoDB client configured successfully.");

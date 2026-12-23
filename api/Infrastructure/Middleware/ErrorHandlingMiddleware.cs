@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Text.Json;
@@ -59,6 +60,10 @@ namespace Scv.Api.Infrastructure.Middleware
             }
             catch (Exception ex)
             {
+                if (context.Features.Get<Http504Diagnostics.PipelineOutcome>() is { } pipeline)
+                {
+                    pipeline.Outcome = ex is OperationCanceledException ? "Cancelled" : "Exceptional";
+                }
                 await HandleExceptionAsync(context, ex);
             }
             finally
@@ -67,32 +72,58 @@ namespace Scv.Api.Infrastructure.Middleware
             }
         }
 
-        private static async Task AuditLog(HttpContext context, ScvDbContext db)
+        private async Task AuditLog(HttpContext context, ScvDbContext db)
         {
             // May change this later, to include requests that aren't logged into keycloak.
             if (!string.IsNullOrEmpty(context.User.PreferredUsername()))
             {
-                var request = context.Request;
-                var jsonBody = "{}";
-                if (request.ContentType != null && request.ContentType.Contains("json"))
+                var traceIdentifier = Http504Diagnostics.GetTraceIdentifier(context, _logger);
+                var start = 0L;
+                if (traceIdentifier != null)
                 {
-                    request.Body.Position = 0;
-                    using var reader = new StreamReader(request.Body);
-                    jsonBody = await reader.ReadToEndAsync();
-                    request.Body.Position = 0;
+                    _logger.LogDebug("504 Diagnostic: PostgreSQL audit started {TraceIdentifier}", traceIdentifier);
+                    start = Stopwatch.GetTimestamp();
                 }
-                var audit = new Audit
+
+                var outcome = "Exceptional";
+                try
                 {
-                    Created = DateTimeOffset.UtcNow,
-                    Path = $"{request.Method} {request.GetEncodedPathAndQuery()}",
-                    Action = $"{(request.RouteValues.ContainsKey("action") ? request.RouteValues["action"] : "")}",
-                    JsonBody = jsonBody,
-                    IpAddress = request.Headers.TryGetValue("X-Real-IP", out Microsoft.Extensions.Primitives.StringValues value) ? value.ToString() : "",
-                    ResponseCode = context.Response?.StatusCode.ToString(),
-                    UserId = context.User.PreferredUsername()
-                };
-                await db.AddAsync(audit);
-                await db.SaveChangesAsync();
+                    var request = context.Request;
+                    var jsonBody = "{}";
+                    if (request.ContentType != null && request.ContentType.Contains("json"))
+                    {
+                        request.Body.Position = 0;
+                        using var reader = new StreamReader(request.Body);
+                        jsonBody = await reader.ReadToEndAsync();
+                        request.Body.Position = 0;
+                    }
+                    var audit = new Audit
+                    {
+                        Created = DateTimeOffset.UtcNow,
+                        Path = $"{request.Method} {request.GetEncodedPathAndQuery()}",
+                        Action = $"{(request.RouteValues.ContainsKey("action") ? request.RouteValues["action"] : "")}",
+                        JsonBody = jsonBody,
+                        IpAddress = request.Headers.TryGetValue("X-Real-IP", out Microsoft.Extensions.Primitives.StringValues value) ? value.ToString() : "",
+                        ResponseCode = context.Response?.StatusCode.ToString(),
+                        UserId = context.User.PreferredUsername()
+                    };
+                    await db.AddAsync(audit);
+                    await db.SaveChangesAsync();
+                    outcome = "Completed";
+                }
+                catch (OperationCanceledException)
+                {
+                    outcome = "Cancelled";
+                    throw;
+                }
+                finally
+                {
+                    if (traceIdentifier != null)
+                    {
+                        _logger.LogDebug("504 Diagnostic: PostgreSQL audit finished {TraceIdentifier} {ElapsedMilliseconds} ms {Outcome}",
+                            traceIdentifier, Stopwatch.GetElapsedTime(start).TotalMilliseconds, outcome);
+                    }
+                }
             }
         }
 

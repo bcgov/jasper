@@ -93,12 +93,9 @@
 
 <script setup lang="ts">
   import CriminalAppearanceMethods from '@/components/case-details/criminal/appearances/CriminalAppearanceMethods.vue';
+  import { formatDocumentType } from '@/components/documents/DocumentUtils';
   import shared from '@/components/shared';
   import { beautifyDate } from '@/filters';
-  import {
-    formatDateInstanceToDDMMMYYYY,
-    formatDateToDDMMMYYYY,
-  } from '@/utils/dateUtils';
   import { FilesService } from '@/services/FilesService';
   import { useCommonStore } from '@/stores';
   import {
@@ -107,7 +104,10 @@
     documentType,
   } from '@/types/criminal/jsonTypes';
   import { CourtDocumentType, DocumentData } from '@/types/shared';
-  import { formatDocumentType } from '@/components/documents/DocumentUtils';
+  import {
+    formatDateInstanceToDDMMMYYYY,
+    formatDateToDDMMMYYYY,
+  } from '@/utils/dateUtils';
   import { inject, onMounted, ref } from 'vue';
 
   const props = defineProps<{
@@ -206,6 +206,7 @@
       location: locationName,
       isCriminal: true,
       partyName: details.value.accused.fullName,
+      appearanceId: props.appearanceId,
     };
     shared.openDocumentsPdf(
       isRop ? CourtDocumentType.ROP : CourtDocumentType.Criminal,

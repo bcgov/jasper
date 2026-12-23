@@ -14,6 +14,11 @@ interface UseAnnotationPersistenceOptions {
 
 export type AnnotationSaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 
+export interface AnnotationChange {
+  type: 'create' | 'update' | 'delete';
+  annotationIds: string[];
+}
+
 function removePdfId(instantJSON: InstantJSON): InstantJSON {
   const portableInstantJSON = { ...instantJSON };
   delete portableInstantJSON.pdfId;
@@ -41,6 +46,9 @@ export function useAnnotationPersistence({
   let disposePromise: Promise<void> | undefined;
   let dirty = false;
   let disposed = false;
+  // Annotations created or modified in this viewer session. The live viewer annotations never get
+  // the appearanceId, so every export has to stamp these again.
+  const touchedAnnotationIds = new Set<string>();
   const saveStatus = ref<AnnotationSaveStatus>('idle');
   const saveError = shallowRef<unknown>();
 
@@ -59,6 +67,7 @@ export function useAnnotationPersistence({
     }
 
     context = documentContext;
+    touchedAnnotationIds.clear();
     const artifacts = await artifactService.searchArtifacts({
       artifactType: ArtifactType.ANNOTATION,
       labelMatches: { physicalFileId },
@@ -91,12 +100,45 @@ export function useAnnotationPersistence({
     }
   }
 
+  function trackAnnotationChange(change?: AnnotationChange): void {
+    change?.annotationIds.forEach((id) => {
+      if (change.type === 'delete') {
+        touchedAnnotationIds.delete(id);
+      } else {
+        touchedAnnotationIds.add(id);
+      }
+    });
+  }
+
+  function stampAppearanceId(
+    instantJSON: InstantJSON,
+    appearanceId: string | undefined
+  ): InstantJSON {
+    if (!appearanceId || touchedAnnotationIds.size === 0) {
+      return instantJSON;
+    }
+
+    return {
+      ...instantJSON,
+      annotations: instantJSON.annotations?.map((annotation) =>
+        touchedAnnotationIds.has(annotation.id)
+          ? {
+              ...annotation,
+              customData: { ...annotation.customData, appearanceId },
+            }
+          : annotation
+      ),
+    };
+  }
+
   // Hold off on saving annotations until the debounce timer triggers.
   // This should prevent frequent saves by waiting for a short period of inactivity before actually persisting annotations.
-  function scheduleSave(): void {
+  function scheduleSave(change?: AnnotationChange): void {
     if (disposed || !context) {
       return;
     }
+
+    trackAnnotationChange(change);
 
     dirty = true;
     if (saveTimer) {
@@ -116,7 +158,12 @@ export function useAnnotationPersistence({
 
     while (true) {
       try {
-        const instantJSON = removePdfId(await instance.exportInstantJSON());
+        const instantJSON = stampAppearanceId(
+          removePdfId(await instance.exportInstantJSON()),
+          activeContext?.labels['appearanceId'] ?? undefined
+        );
+        console.log('Persisting annotations with instantJSON:', instantJSON);
+        console.log(`Saving ${instantJSON?.annotations?.length} annotations`);
         await artifactService.upsertArtifact<AnnotationArtifact>({
           artifactType: ArtifactType.ANNOTATION,
           labels: activeContext.labels,
@@ -205,6 +252,7 @@ export function useAnnotationPersistence({
     disposePromise = (async () => {
       await flush();
       context = undefined;
+      touchedAnnotationIds.clear();
     })();
 
     return disposePromise;

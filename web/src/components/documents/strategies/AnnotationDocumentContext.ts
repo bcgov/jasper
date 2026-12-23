@@ -9,6 +9,8 @@ export interface AnnotationDocumentContext {
   sourceDocumentId: string;
   documentHash: string;
   documentSourceDate?: string;
+  // Stamped on annotations created or modified in this viewer session.
+  appearanceId?: string;
   labels: Record<string, string>;
 }
 

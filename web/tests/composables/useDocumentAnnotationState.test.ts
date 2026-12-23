@@ -33,6 +33,12 @@ const createAnnotations = (annotations: unknown[]) => ({
     annotations.some(predicate),
 });
 
+const createIdList = (ids: string[]) => ({
+  map: (selector: (annotation: { id: string }) => string) => ({
+    toArray: () => ids.map((id) => selector({ id })),
+  }),
+});
+
 describe('useDocumentAnnotationState', () => {
   let instance: Instance | undefined;
   let strategy: AnyPDFViewerStrategy;
@@ -244,11 +250,27 @@ describe('useDocumentAnnotationState', () => {
     documentChangeHandler([{ type: 'contentEditorSave' }]);
 
     expect(onContentEditorSave).toHaveBeenCalledTimes(1);
-    const annotationChangeHandler = addEventListener.mock.calls.find(
-      ([eventName]) => eventName === 'annotations.create'
-    )?.[1] as () => void;
-    annotationChangeHandler();
-    expect(onAnnotationsChanged).toHaveBeenCalledTimes(1);
+    const getHandler = (eventName: string) =>
+      addEventListener.mock.calls.find(([name]) => name === eventName)?.[1] as (
+        annotations: ReturnType<typeof createIdList>
+      ) => void;
+    getHandler('annotations.create')(createIdList(['a', 'b']));
+    getHandler('annotations.update')(createIdList(['c']));
+    getHandler('annotations.delete')(createIdList(['d']));
+
+    expect(onAnnotationsChanged).toHaveBeenCalledTimes(3);
+    expect(onAnnotationsChanged).toHaveBeenNthCalledWith(1, {
+      type: 'create',
+      annotationIds: ['a', 'b'],
+    });
+    expect(onAnnotationsChanged).toHaveBeenNthCalledWith(2, {
+      type: 'update',
+      annotationIds: ['c'],
+    });
+    expect(onAnnotationsChanged).toHaveBeenNthCalledWith(3, {
+      type: 'delete',
+      annotationIds: ['d'],
+    });
 
     unregisterEventListeners();
 

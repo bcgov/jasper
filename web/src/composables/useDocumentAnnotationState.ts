@@ -1,6 +1,7 @@
 import type { AnyPDFViewerStrategy } from '@/components/documents/strategies/PDFStrategyFactory';
+import type { AnnotationChange } from '@/composables/useAnnotationPersistence';
 import type NutrientViewer from '@nutrient-sdk/viewer';
-import type { Instance } from '@nutrient-sdk/viewer';
+import type { Annotation, Instance, List } from '@nutrient-sdk/viewer';
 import { ref } from 'vue';
 
 type NutrientViewerApi = typeof NutrientViewer;
@@ -13,7 +14,7 @@ interface UseDocumentAnnotationStateOptions {
 }
 
 interface AnnotationEventHandlers {
-  onAnnotationsChanged?: () => void;
+  onAnnotationsChanged?: (change: AnnotationChange) => void;
   onContentEditorSave: () => void;
 }
 
@@ -34,7 +35,8 @@ export function useDocumentAnnotationState({
   const canApprove = ref(false);
   const pendingOperations = new Set<DisposableAnnotationOperation>();
   let registeredInstance: Instance | undefined;
-  let annotationsChangedHandler: (() => void) | undefined;
+  let annotationsChangedHandler:
+    ((change: AnnotationChange) => void) | undefined;
   let contentEditorSaveHandler: (() => void) | undefined;
   let disposePromise: Promise<void> | undefined;
   let disposed = false;
@@ -133,12 +135,27 @@ export function useDocumentAnnotationState({
     }
   }
 
-  function handleAnnotationsChanged(): void {
-    annotationsChangedHandler?.();
+  function handleAnnotationsChanged(
+    type: AnnotationChange['type'],
+    annotations: List<Annotation>
+  ): void {
+    console.log(type, annotations);
+
+    annotationsChangedHandler?.({
+      type,
+      annotationIds: annotations.map((annotation) => annotation.id).toArray(),
+    });
     void updateCanApprove().catch((error) => {
       console.error('Failed to inspect annotations after a change:', error);
     });
   }
+
+  const handleAnnotationsCreated = (annotations: List<Annotation>) =>
+    handleAnnotationsChanged('create', annotations);
+  const handleAnnotationsUpdated = (annotations: List<Annotation>) =>
+    handleAnnotationsChanged('update', annotations);
+  const handleAnnotationsDeleted = (annotations: List<Annotation>) =>
+    handleAnnotationsChanged('delete', annotations);
 
   function registerEventListeners({
     onAnnotationsChanged,
@@ -155,9 +172,9 @@ export function useDocumentAnnotationState({
     annotationsChangedHandler = onAnnotationsChanged;
     contentEditorSaveHandler = onContentEditorSave;
 
-    instance.addEventListener('annotations.create', handleAnnotationsChanged);
-    instance.addEventListener('annotations.update', handleAnnotationsChanged);
-    instance.addEventListener('annotations.delete', handleAnnotationsChanged);
+    instance.addEventListener('annotations.create', handleAnnotationsCreated);
+    instance.addEventListener('annotations.update', handleAnnotationsUpdated);
+    instance.addEventListener('annotations.delete', handleAnnotationsDeleted);
     instance.addEventListener('document.change', handleDocumentChange);
   }
 
@@ -168,15 +185,15 @@ export function useDocumentAnnotationState({
 
     registeredInstance.removeEventListener(
       'annotations.create',
-      handleAnnotationsChanged
+      handleAnnotationsCreated
     );
     registeredInstance.removeEventListener(
       'annotations.update',
-      handleAnnotationsChanged
+      handleAnnotationsUpdated
     );
     registeredInstance.removeEventListener(
       'annotations.delete',
-      handleAnnotationsChanged
+      handleAnnotationsDeleted
     );
     registeredInstance.removeEventListener(
       'document.change',

@@ -143,6 +143,54 @@ describe('useAnnotationPersistence', () => {
     });
   });
 
+  it('stamps the appearance id only on annotations touched in this session', async () => {
+    exportInstantJSON.mockResolvedValue({
+      format: 'https://pspdfkit.com/instant-json/v1',
+      annotations: [
+        { id: 'created' },
+        { id: 'existing', customData: { appearanceId: 'old' } },
+        { id: 'untouched' },
+        { id: 'deleted' },
+        { id: 'updated', customData: { other: 1 } },
+      ],
+    });
+    const subject = createSubject();
+    await subject.loadSavedAnnotations({ ...context, appearanceId: 'app-1' });
+
+    subject.scheduleSave({ type: 'create', annotationIds: ['created'] });
+    subject.scheduleSave({
+      type: 'update',
+      annotationIds: ['existing', 'updated'],
+    });
+    subject.scheduleSave({ type: 'create', annotationIds: ['deleted'] });
+    subject.scheduleSave({ type: 'delete', annotationIds: ['deleted'] });
+    await vi.advanceTimersByTimeAsync(100);
+
+    const saved = JSON.parse(upsertArtifact.mock.calls[0][0].annotationData);
+    expect(saved.annotations).toEqual([
+      { id: 'created', customData: { appearanceId: 'app-1' } },
+      { id: 'existing', customData: { appearanceId: 'app-1' } },
+      { id: 'untouched' },
+      { id: 'deleted' },
+      { id: 'updated', customData: { other: 1, appearanceId: 'app-1' } },
+    ]);
+  });
+
+  it('does not stamp annotations when the context has no appearance id', async () => {
+    exportInstantJSON.mockResolvedValue({
+      format: 'https://pspdfkit.com/instant-json/v1',
+      annotations: [{ id: 'created' }],
+    });
+    const subject = createSubject();
+    await subject.loadSavedAnnotations(context);
+
+    subject.scheduleSave({ type: 'create', annotationIds: ['created'] });
+    await vi.advanceTimersByTimeAsync(100);
+
+    const saved = JSON.parse(upsertArtifact.mock.calls[0][0].annotationData);
+    expect(saved.annotations).toEqual([{ id: 'created' }]);
+  });
+
   it('serializes saves and persists a change that occurs during a save', async () => {
     let finishFirstSave!: () => void;
     upsertArtifact

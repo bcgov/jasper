@@ -126,6 +126,7 @@ export class FilePDFStrategy extends BaseStoreBackedPDFStrategy<
             courtClassCd: document.request.data.courtClassCd,
             documentId: sourceDocumentId,
             isCriminal: String(document.request.data.isCriminal),
+            appearanceId: document.request.data.appearanceId,
           },
         },
       ],

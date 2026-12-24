@@ -14,6 +14,7 @@ public class TransitoryDocumentsMapping : IRegister
             .Map(dest => dest.SizeBytes, src => src.SizeBytes)
             .Map(dest => dest.CreatedUtc, src => src.CreatedUtc.UtcDateTime)
             .Map(dest => dest.RelativePath, src => src.RelativePath)
+            .Map(dest => dest.RelativeDirectory, src => src.RelativeDirectory)
             .Map(dest => dest.MatchedRoomFolder, src => src.MatchedRoomFolder);
     }
 

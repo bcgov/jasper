@@ -5,11 +5,8 @@ using System.Security.Claims;
 using FluentValidation;
 using FluentValidation.Results;
 using JCCommon.Clients.FileServices;
-using LazyCache;
-using LazyCache.Providers;
 using Mapster;
 using MapsterMapper;
-using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Moq;
@@ -44,10 +41,6 @@ public class BinderFactoryTests(FilesServiceFixture filesServiceFixture)
             .Setup(v => v.Validate(It.IsAny<ValidationContext<BinderDto>>()))
             .Returns(new ValidationResult());
 
-        // Setup Cache
-        var cachingService = new CachingService(new Lazy<ICacheProvider>(() =>
-            new MemoryCacheProvider(new MemoryCache(new MemoryCacheOptions()))));
-
         // IMapper setup
         var config = new TypeAdapterConfig();
         var mapper = new Mapper(config);
@@ -60,7 +53,6 @@ public class BinderFactoryTests(FilesServiceFixture filesServiceFixture)
             user,
             loggerMock.Object,
             validatorMock.Object,
-            cachingService,
             new Mock<IConfiguration>().Object,
             new Mock<IDocumentConverter>().Object,
             mapper,

@@ -7,6 +7,7 @@ using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
 using Moq;
 using Scv.Api.Services;
+using Scv.Core.Exceptions;
 using Xunit;
 
 namespace tests.api.Services;
@@ -156,5 +157,55 @@ public class CourtFileServiceTests : ServiceTestBase
         await _service.GetCivilFileAsync(FileId);
 
         _mockFilesClient.Verify(c => c.FilesCivilGetAsync(AgencyId, PartId, AppCode, FileId), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(CivilFileDetailResponseCourtLevelCd.S)]
+    [InlineData(CivilFileDetailResponseCourtLevelCd.A)]
+    public async Task ValidateFileExistsAsync_ThrowsNotAuthorized_WhenCivilFileIsProhibited(CivilFileDetailResponseCourtLevelCd courtLevel)
+    {
+        _mockFilesClient
+            .Setup(c => c.FilesCivilGetAsync(AgencyId, PartId, AppCode, FileId))
+            .ReturnsAsync(new CivilFileDetailResponse { PhysicalFileId = FileId, CourtLevelCd = courtLevel });
+
+        await Assert.ThrowsAnyAsync<NotAuthorizedException>(() => _service.ValidateFileExistsAsync("C", FileId));
+    }
+
+    [Theory]
+    [InlineData(CriminalFileDetailResponseCourtLevelCd.S)]
+    [InlineData(CriminalFileDetailResponseCourtLevelCd.A)]
+    public async Task ValidateFileExistsAsync_ThrowsNotAuthorized_WhenCriminalFileIsProhibited(CriminalFileDetailResponseCourtLevelCd courtLevel)
+    {
+        _mockFilesClient
+            .Setup(c => c.FilesCriminalGetAsync(AgencyId, PartId, AppCode, FileId))
+            .ReturnsAsync(new CriminalFileDetailResponse { CourtLevelCd = courtLevel });
+
+        await Assert.ThrowsAnyAsync<NotAuthorizedException>(() => _service.ValidateFileExistsAsync("A", FileId));
+    }
+
+    [Fact]
+    public async Task GetCivilFileAsync_DeniesProhibitedFile_OnCacheHit()
+    {
+        _mockFilesClient
+            .Setup(c => c.FilesCivilGetAsync(AgencyId, PartId, AppCode, FileId))
+            .ReturnsAsync(new CivilFileDetailResponse { PhysicalFileId = FileId, CourtLevelCd = CivilFileDetailResponseCourtLevelCd.S });
+
+        await Assert.ThrowsAnyAsync<NotAuthorizedException>(() => _service.GetCivilFileAsync(FileId));
+        await Assert.ThrowsAnyAsync<NotAuthorizedException>(() => _service.GetCivilFileAsync(FileId));
+
+        _mockFilesClient.Verify(c => c.FilesCivilGetAsync(AgencyId, PartId, AppCode, FileId), Times.Once);
+    }
+
+    [Fact]
+    public async Task GetCriminalFileAsync_DeniesProhibitedFile_OnCacheHit()
+    {
+        _mockFilesClient
+            .Setup(c => c.FilesCriminalGetAsync(AgencyId, PartId, AppCode, FileId))
+            .ReturnsAsync(new CriminalFileDetailResponse { CourtLevelCd = CriminalFileDetailResponseCourtLevelCd.A });
+
+        await Assert.ThrowsAnyAsync<NotAuthorizedException>(() => _service.GetCriminalFileAsync(FileId));
+        await Assert.ThrowsAnyAsync<NotAuthorizedException>(() => _service.GetCriminalFileAsync(FileId));
+
+        _mockFilesClient.Verify(c => c.FilesCriminalGetAsync(AgencyId, PartId, AppCode, FileId), Times.Once);
     }
 }

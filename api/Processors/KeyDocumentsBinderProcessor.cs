@@ -5,13 +5,12 @@ using System.Security.Claims;
 using System.Threading.Tasks;
 using FluentValidation;
 using JCCommon.Clients.FileServices;
-using LazyCache;
 using MapsterMapper;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
-using Newtonsoft.Json.Serialization;
 using Scv.Api.Documents;
-using Scv.Core.ContractResolver;
+using Scv.Api.Services.Files;
+using Scv.Core.Exceptions;
 using Scv.Core.Helpers.Extensions;
 using Scv.Core.Infrastructure;
 using Scv.Db.Contants;
@@ -22,28 +21,23 @@ namespace Scv.Api.Processors;
 
 public class KeyDocumentsBinderProcessor : BinderProcessorBase
 {
-    private readonly FileServicesClient _filesClient;
-    private readonly IAppCache _cache;
+    private readonly CriminalFilesService _criminalFilesService;
     private readonly ILogger _logger;
     private readonly IMapper _mapper;
     private readonly IDocumentConverter _documentConverter;
     private readonly IConfiguration _configuration;
 
     public KeyDocumentsBinderProcessor(
-        FileServicesClient filesClient,
+        CriminalFilesService criminalFilesService,
         ClaimsPrincipal currentUser,
         IValidator<BinderDto> basicValidator,
         BinderDto dto,
-        IAppCache cache,
         ILogger logger,
         IConfiguration configuration,
         IDocumentConverter documentConverter,
         IMapper mapper) : base(currentUser, dto, basicValidator)
     {
-        _filesClient = filesClient;
-        _filesClient.JsonSerializerSettings.ContractResolver = new SafeContractResolver { NamingStrategy = new CamelCaseNamingStrategy() };
-
-        _cache = cache;
+        _criminalFilesService = criminalFilesService;
         _logger = logger;
         _configuration = configuration;
         _documentConverter = documentConverter;
@@ -104,32 +98,37 @@ public class KeyDocumentsBinderProcessor : BinderProcessorBase
         {
             this.Binder.Documents = await GetDocuments();
         }
+        else
+        {
+            await AuthorizeExistingContentAsync();
+        }
         return OperationResult.Success();
+    }
+
+    public override async Task AuthorizeExistingContentAsync()
+    {
+        if (await GetAccusedFileAsync() == null)
+            throw new NotFoundException("Couldn't find accused file for this binder.");
+    }
+
+    private async Task<CfcAccusedFile> GetAccusedFileAsync()
+    {
+        var fileId = this.Binder.Labels.GetValue(LabelConstants.PHYSICAL_FILE_ID);
+        var participantId = this.Binder.Labels.GetValue(LabelConstants.PARTICIPANT_ID);
+        FileServiceCredentials.RequireUserCredentials(this.CurrentUser);
+        var accusedFile = await _criminalFilesService.GetAuthorizedAccusedFileAsync(fileId, participantId);
+        if (accusedFile == null)
+        {
+            _logger.LogWarning("No accused file found for fileId {FileId} and participantId {ParticipantId}.", fileId, participantId);
+        }
+        return accusedFile;
     }
 
     private async Task<List<BinderDocumentDto>> GetDocuments()
     {
-        var fileId = this.Binder.Labels.GetValue(LabelConstants.PHYSICAL_FILE_ID);
-        var participantId = this.Binder.Labels.GetValue(LabelConstants.PARTICIPANT_ID);
-
-        async Task<CriminalFileContent> FileContent() => await _filesClient.FilesCriminalFilecontentAsync(
-                this.CurrentUser.AgencyCode(),
-                this.CurrentUser.ParticipantId(),
-                _configuration.GetNonEmptyValue("Request:ApplicationCd"),
-                null,
-                null,
-                null,
-                null,
-                fileId);
-        var fileContentTask = _cache.GetOrAddAsync($"CriminalFileContent-{fileId}-{this.CurrentUser.AgencyCode()}", FileContent);
-        var fileContent = await fileContentTask;
-
-        var accusedFile = fileContent?.AccusedFile.FirstOrDefault(af => af.MdocJustinNo == fileId && af.PartId == participantId);
+        var accusedFile = await GetAccusedFileAsync();
         if (accusedFile == null)
-        {
-            _logger.LogWarning("No accused file found for fileId {FileId} and participantId {ParticipantId}.", fileId, participantId);
             return [];
-        }
 
         // Prepare Key Documents
         var allDocuments = await _documentConverter.GetCriminalDocuments(accusedFile);

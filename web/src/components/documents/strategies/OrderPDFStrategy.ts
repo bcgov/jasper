@@ -280,7 +280,7 @@ export class OrderPDFStrategy extends FilePDFStrategy {
       node: OrderPDFStrategy.createSubmitLabelNode(),
       className: 'jasper-submit-btn',
       onPress: () => {
-        context.openReviewModal();
+        context.openReviewModal(this.currentOrder!);
       },
     });
 

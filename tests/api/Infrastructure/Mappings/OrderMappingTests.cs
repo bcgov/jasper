@@ -1,8 +1,10 @@
 ﻿using System;
 using System.Globalization;
+using System.Linq;
 using Bogus;
 using CSOCommon.Models;
 using Mapster;
+using Newtonsoft.Json;
 using Scv.Api.Infrastructure.Mappings;
 using Scv.Db.Models;
 using Scv.Models.Order;
@@ -676,6 +678,92 @@ public class OrderMappingTests
         var result = orderDto.Adapt<JudicialAction>(_config);
 
         Assert.Null(result.SignedDate);
+    }
+
+    #endregion
+
+    #region Structured Review Mapping Tests
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void StructuredDetails_RoundTripAndClearWithoutAppearingInResponses(bool clerkToSign)
+    {
+        var order = CreateOrder();
+        var dto = order.Adapt<OrderDto>(_config);
+        Assert.Null(dto.DeskOrderDetails);
+        dto.DeskOrderDetails = new DeskOrderDetailsDto
+        {
+            IsClerkToSign = clerkToSign,
+            ReasonsForRejection = "Private reasons.",
+            Directions = "Private directions.",
+            OrderTerms =
+            [
+                new() { Text = "Private first term.\n1. Item.", SequenceNumber = 1, DisplaySortNumber = 1 },
+                new() { Text = "Private second term.", SequenceNumber = 2, DisplaySortNumber = 2 }
+            ]
+        };
+        var expected = dto.DeskOrderDetails;
+
+        new OrderReviewDto { DeskOrderDetails = new() { OrderTerms = ["Unprepared text."] } }.Adapt(dto, _config);
+        Assert.Same(expected, dto.DeskOrderDetails);
+        dto.Adapt(order, _config);
+        var reloaded = order.Adapt<OrderDto>(_config);
+
+        Assert.Equal(clerkToSign, reloaded.DeskOrderDetails!.IsClerkToSign);
+        Assert.Equal(expected.ReasonsForRejection, reloaded.DeskOrderDetails.ReasonsForRejection);
+        Assert.Equal(expected.Directions, reloaded.DeskOrderDetails.Directions);
+        Assert.Equal(expected.OrderTerms.Select(t => (t.Text, t.SequenceNumber, t.DisplaySortNumber)),
+            reloaded.DeskOrderDetails.OrderTerms.Select(t => (t.Text, t.SequenceNumber, t.DisplaySortNumber)));
+        Assert.DoesNotContain("Private", JsonConvert.SerializeObject(order.Adapt<OrderViewDto>(_config)));
+        Assert.DoesNotContain("Private", JsonConvert.SerializeObject(reloaded));
+        Assert.DoesNotContain("Private", System.Text.Json.JsonSerializer.Serialize(reloaded));
+
+        reloaded.DeskOrderDetails = null;
+        reloaded.Adapt(order, _config);
+        Assert.Null(order.DeskOrderDetails);
+    }
+
+    [Fact]
+    public void OrderDto_To_JudicialAction_AllowsDocumentFreeStructuredFamilyDeskOrder()
+    {
+        var dto = new OrderDto
+        {
+            Status = OrderStatus.OrderMade,
+            DeskOrderDetails = new(),
+            OrderRequest = new()
+            {
+                Referral = new() { CourtListTypeCd = CourtListTypeDescriptor.PROVINCIAL_COURT_DESK_ORDER_FAMILY_LIST_TYPE }
+            }
+        };
+
+        var action = dto.Adapt<JudicialAction>(_config);
+
+        Assert.Empty(action.Document);
+        Assert.Empty(action.OrderTerms);
+        Assert.False(action.SignatureApplied);
+        Assert.Equal("ORDM", action.DecisionCode);
+    }
+
+    [Theory]
+    [InlineData(CourtListTypeDescriptor.PROVINCIAL_COURT_DESK_ORDER_FAMILY_LIST_TYPE, false, false, null)]
+    [InlineData(CourtListTypeDescriptor.PROVINCIAL_COURT_DESK_ORDER_FAMILY_LIST_TYPE, false, true, "not-base64")]
+    [InlineData(CourtListTypeDescriptor.PROVINCIAL_COURT_DESK_ORDER_FAMILY_LIST_TYPE, true, true, null)]
+    [InlineData(CourtListTypeDescriptor.PROVINCIAL_COURT_DESK_ORDER_SMALL_CLAIMS_TYPE, false, true, null)]
+    [InlineData(CourtListTypeDescriptor.FAMILY_COURT_LIST_TYPE, false, true, null)]
+    public void OrderDto_To_JudicialAction_DoesNotRelaxOtherDocumentFailures(
+        string courtListType, bool signed, bool structured, string supportingDocument)
+    {
+        var dto = new OrderDto
+        {
+            Status = OrderStatus.OrderMade,
+            Signed = signed,
+            SupportingDocumentData = supportingDocument,
+            DeskOrderDetails = structured ? new() : null,
+            OrderRequest = new() { Referral = new() { CourtListTypeCd = courtListType } }
+        };
+
+        Assert.Throws<InvalidOperationException>(() => dto.Adapt<JudicialAction>(_config));
     }
 
     #endregion

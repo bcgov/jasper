@@ -190,7 +190,7 @@ public class OrdersController(
     }
 
     /// <summary>
-    /// Partially updates an order's status, signature, comments and document info.
+    /// Partially updates an order's review, including document-free structured details for eligible Family Desk Orders.
     /// </summary>
     /// <param name="id">The order id</param>
     /// <param name="orderReview">The order review payload</param>
@@ -201,6 +201,7 @@ public class OrdersController(
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<IActionResult> ReviewOrder(
         [FromRoute, ObjectId] string id,
@@ -216,6 +217,16 @@ public class OrdersController(
 
         if (!result.Succeeded)
         {
+            if (result is StructuredOrderReviewForbidden)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new { error = result.Errors });
+            }
+
+            if (result is InvalidStructuredOrderReview)
+            {
+                return BadRequest(new { error = result.Errors });
+            }
+
             if (result.Errors.Any(e => e.Contains("not found")))
             {
                 return NotFound(new { error = result.Errors });

@@ -10,7 +10,7 @@ import {
 } from '@/stores';
 import { StoreDocument } from '@/stores/PDFViewerStore';
 import { Order, OrderReview } from '@/types';
-import { OrderReviewStatus } from '@/types/common';
+import { OrderCourtLisTypeEnum, OrderReviewStatus } from '@/types/common';
 import { DocumentRequestType } from '@/types/shared';
 import { viewOrderSupportingDocuments } from '@/utils/orderDetails';
 import { ToolbarItem } from '@nutrient-sdk/viewer';
@@ -471,6 +471,40 @@ describe('OrderPDFStrategy', () => {
   });
 
   describe('reviewOrder', () => {
+    it('forwards structured OrderMade details for the loaded order after a dashboard refresh', async () => {
+      const order = createMockOrder('123', {
+        courtListType: OrderCourtLisTypeEnum.PFM,
+      });
+      mockOrderService.getOrder.mockResolvedValue(order);
+      const strategy = new OrderPDFStrategy();
+      await strategy.initialize();
+      mockOrdersStore.orders = [createMockOrder('456')];
+      const review: OrderReview = {
+        comments: 'Registry comment',
+        signed: false,
+        status: OrderReviewStatus.OrderMade,
+        documentData: '',
+        supportingDocumentData: '',
+        deskOrderDetails: {
+          reasons: 'Example reasons.',
+          directions: '',
+          orderTerms: ['File the order.'],
+          isClerkToSign: false,
+        },
+      };
+      const expected = structuredClone(review);
+
+      await strategy.reviewOrder(review);
+
+      expect(mockOrderService.review).toHaveBeenCalledWith(order.id, expected);
+      expect(review).toStrictEqual(expected);
+      expect(mockSnackbarStore.showSnackbar).toHaveBeenCalledWith(
+        'The order has been submitted.',
+        'success',
+        '✅ Submitted!'
+      );
+    });
+
     it('approves order successfully and shows success snackbar', async () => {
       const strategy = new OrderPDFStrategy();
       const review: OrderReview = {
@@ -746,17 +780,22 @@ describe('OrderPDFStrategy', () => {
       warnSpy.mockRestore();
     });
 
-    it('open-document-review opens the review modal', () => {
+    it('open-document-review passes the loaded order rather than the dashboard order', async () => {
+      const order = createMockOrder('123', {
+        courtListType: OrderCourtLisTypeEnum.PFM,
+      });
+      mockOrderService.getOrder.mockResolvedValue(order);
       const context = createMockContext();
 
       const strategy = new OrderPDFStrategy();
+      await strategy.initialize();
       const item = strategy
         .addCustomToolbarItems(context)
         .find((toolbarItem) => toolbarItem.id === 'open-document-review');
 
       (item as unknown as { onPress: () => void }).onPress();
 
-      expect(context.openReviewModal).toHaveBeenCalled();
+      expect(context.openReviewModal).toHaveBeenCalledWith(order);
     });
 
     it('open-supporting-documents invokes viewOrderSupportingDocuments with the current order', async () => {

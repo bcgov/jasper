@@ -1,6 +1,9 @@
 import FileViewer from '@/components/documents/FileViewer.vue';
+import type { PDFViewerToolbarContext } from '@/components/documents/strategies/PDFViewerTypes';
 import { useCommonStore } from '@/stores';
+import type { Order, OrderReview } from '@/types';
 import { CustomAPIError } from '@/types/ApiResponse';
+import { OrderCourtLisTypeEnum, OrderReviewStatus } from '@/types/common';
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -21,7 +24,7 @@ vi.mock('@/stores', () => ({
 vi.mock('@/components/documents/ReviewModal.vue', () => ({
   default: {
     name: 'ReviewModal',
-    props: ['modelValue', 'canApprove', 'reviewOrder'],
+    props: ['modelValue', 'order', 'canApprove', 'reviewOrder'],
     template: '<div />',
   },
 }));
@@ -117,7 +120,7 @@ describe('FileViewer.vue', () => {
     mockInstance.getAnnotations.mockResolvedValue({
       filter: () => ({ size: 0 }),
     });
-    mockInstance.exportPDF.mockClear();
+    mockInstance.exportPDF.mockReset();
     mockInstance.totalPageCount = 0;
     mockInstance.getDocumentOutline.mockReset();
     mockInstance.getDocumentOutline.mockResolvedValue([]);
@@ -509,6 +512,103 @@ describe('FileViewer.vue', () => {
     ...overrides,
   });
 
+  describe('review submission', () => {
+    const submitReview = async (review: OrderReview) => {
+      const reviewOrder = vi.fn<(review: OrderReview) => Promise<void>>()
+        .mockResolvedValue(undefined);
+      const getAppendedPageIndex = vi.fn(() => undefined);
+      const strategy = createBaseStrategy([{ fileName: 'order.pdf' }], {
+        reviewOrder,
+        getAppendedPageIndex,
+      });
+      const wrapper = await mountViewer(strategy);
+      const modal = wrapper.getComponent({ name: 'ReviewModal' });
+      await modal.props('reviewOrder')(review);
+      wrapper.unmount();
+      return { reviewOrder, getAppendedPageIndex };
+    };
+
+    it('forwards a structured OrderMade review unchanged without exporting or inspecting the appended page', async () => {
+      const review: OrderReview = {
+        comments: 'Notify both parties.',
+        status: OrderReviewStatus.OrderMade,
+        signed: false,
+        documentData: '',
+        supportingDocumentData: '',
+        deskOrderDetails: {
+          reasons: '',
+          directions: 'Provide a copy.',
+          orderTerms: ['First term\n1. File a copy.'],
+          isClerkToSign: true,
+        },
+      };
+      const expected = structuredClone(review);
+      mockInstance.exportPDF.mockResolvedValue(new ArrayBuffer(0));
+      const { reviewOrder, getAppendedPageIndex } = await submitReview(review);
+
+      expect(mockInstance.exportPDF).not.toHaveBeenCalled();
+      expect(getAppendedPageIndex).not.toHaveBeenCalled();
+      expect(reviewOrder).toHaveBeenCalledTimes(1);
+      expect(reviewOrder.mock.calls[0][0]).toBe(review);
+      expect(review).toStrictEqual(expected);
+    });
+
+    it.each([OrderReviewStatus.OrderMade, OrderReviewStatus.Approved])(
+      'still exports a flattened PDF for a signed %s review',
+      async (status) => {
+        const review: OrderReview = {
+          comments: '',
+          status,
+          signed: true,
+          documentData: '',
+          supportingDocumentData: '',
+        };
+        mockInstance.exportPDF.mockResolvedValue(new Uint8Array([65]).buffer);
+        const { reviewOrder, getAppendedPageIndex } = await submitReview(review);
+
+        expect(mockInstance.exportPDF).toHaveBeenCalledOnce();
+        expect(mockInstance.exportPDF).toHaveBeenCalledWith({
+          flatten: true,
+        });
+        expect(getAppendedPageIndex).toHaveBeenCalledOnce();
+        expect(reviewOrder).toHaveBeenCalledWith({
+          ...review,
+          documentData: 'QQ==',
+        });
+      }
+    );
+
+    it.each([
+      {
+        scenario: 'a Word upload',
+        status: OrderReviewStatus.OrderMade,
+        supportingDocumentData: 'word-data',
+      },
+      {
+        scenario: 'a rejection',
+        status: OrderReviewStatus.Unapproved,
+        supportingDocumentData: '',
+      },
+    ])(
+      'still skips export for $scenario',
+      async ({ status, supportingDocumentData }) => {
+        const review: OrderReview = {
+          comments: 'Registry comment',
+          status,
+          signed: false,
+          documentData: '',
+          supportingDocumentData,
+        };
+        const expected = { ...review };
+        const { reviewOrder, getAppendedPageIndex } = await submitReview(review);
+
+        expect(mockInstance.exportPDF).not.toHaveBeenCalled();
+        expect(getAppendedPageIndex).not.toHaveBeenCalled();
+        expect(reviewOrder).toHaveBeenCalledWith(expected);
+      }
+    );
+  });
+
   it.each([
     'DOCUMENT_FORMAT_UNSUPPORTED',
     'DOCUMENT_CONVERSION_FAILED',
@@ -617,27 +717,42 @@ describe('FileViewer.vue', () => {
     ]);
   });
 
-  it('opens the review modal when the toolbar context requests it', async () => {
-    let capturedContext: any;
+  it('opens the review modal with the order supplied by the toolbar strategy', async () => {
+    const order: Order = {
+      id: 'order-123',
+      courtListType: OrderCourtLisTypeEnum.PFM,
+      packageId: 1,
+      priorityType: '',
+      packageDocumentId: '',
+      packageName: '',
+      receivedDate: '',
+      processedDate: '',
+      courtClass: '',
+      courtFileNumber: '',
+      styleOfCause: '',
+      physicalFileId: '',
+      status: OrderReviewStatus.Pending,
+      packageDocuments: [],
+      relevantCeisDocuments: [],
+      supportingDocsCount: 0,
+    };
+    const setToolbarItems = vi.fn(
+      (items: unknown[], _context: PDFViewerToolbarContext) => items
+    );
     const strategy = createBaseStrategy([{ fileName: 'doc.pdf' }], {
-      setToolbarItems: (items: unknown[], context: unknown) => {
-        capturedContext = context;
-        return items;
-      },
+      setToolbarItems,
     });
 
     const wrapper = await mountViewer(strategy);
+    const modal = wrapper.getComponent({ name: 'ReviewModal' });
 
-    expect(
-      wrapper.findComponent({ name: 'ReviewModal' }).props('modelValue')
-    ).toBe(false);
+    expect(modal.props('modelValue')).toBe(false);
 
-    capturedContext.openReviewModal();
+    setToolbarItems.mock.calls[0][1].openReviewModal(order);
     await flushPromises();
 
-    expect(
-      wrapper.findComponent({ name: 'ReviewModal' }).props('modelValue')
-    ).toBe(true);
+    expect(modal.props('modelValue')).toBe(true);
+    expect(modal.props('order')).toBe(order);
   });
 
   it('resolves information context from flat StoreDocument raw data', async () => {

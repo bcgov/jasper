@@ -68,6 +68,12 @@ namespace Scv.Api.Services
             return Scv.Models.Location.Locations.Create(getJCLocationsTask.Result, getPCSSLocationsTask.Result);
         });
 
+        public async Task<ICollection<Location>> GetLocationsByRegionCodeAsync(string regionCode)
+        {
+            var locations = await GetLocations();
+            return locations?.Where(loc => loc.RegionCd == regionCode).ToArray() ?? [];
+        }
+
         #endregion Collection Methods
 
         #region Lookup Methods
@@ -121,6 +127,18 @@ namespace Scv.Api.Services
                 .FirstOrDefault(loc =>
                     loc.LocationId == locationId)
                 ?.AgencyIdentifierCd;
+        }
+
+        public async Task<ICollection<Location>> GetLocationsByRegion(string regionCode)
+        {
+            var locations = await GetLocations();
+            return locations?.Where(loc => loc.RegionCd == regionCode).ToArray() ?? [];
+        }
+
+        public async Task<Location> GetLocationByLocationIdAsync(string locationId)
+        {
+            var locations = await GetLocations();
+            return locations.FirstOrDefault(loc => loc.LocationId == locationId);
         }
 
         #endregion Lookup Methods

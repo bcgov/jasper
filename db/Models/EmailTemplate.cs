@@ -12,6 +12,7 @@ public class EmailTemplate : EntityBase
     public const string ORDER_REMINDER = "Order Reminder";
     public const string ORDER_REASSIGNMENT = "Order Reassignment";
     public const string ORDER_SUBMISSION_FAILED = "Order Submission Failed";
+    public const string ORDER_REASSIGNMENT_NO_RAJ_FOUND = "Order Reassignment No RAJ Found";
 
     public static readonly List<EmailTemplate> ALL_EMAIL_TEMPLATES =
     [
@@ -73,6 +74,12 @@ public class EmailTemplate : EntityBase
                      Order Status: {{ order_status }}<br />
                      Submit Status: {{ submit_status }}<br />
                      Error Message: {{ error_message }} "
+        },
+        new EmailTemplate
+        {
+            TemplateName = ORDER_REASSIGNMENT_NO_RAJ_FOUND,
+            Subject = @"No RAJ Found for Package # {{ package_id }}",
+            Body = @"No RAJ Found for Judge {{ judge_name }} with Package # {{ package_id }}. The reassignment was not completed. Please check the logs for more information."
         }
     ];
 

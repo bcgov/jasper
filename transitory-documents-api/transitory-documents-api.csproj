@@ -30,7 +30,7 @@
     <PackageReference Include="Swashbuckle.AspNetCore.Newtonsoft" Version="9.0.4" />
     <PackageReference Include="SMBLibrary" Version="1.5.3" />
     <PackageReference Include="Polly" Version="8.2.0" />
-    <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.14.0" />
+    <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.19.2" />
   </ItemGroup>
 
   <ItemGroup>

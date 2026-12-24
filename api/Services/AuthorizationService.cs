@@ -19,6 +19,7 @@ namespace Scv.Api.Services
         #region Variables
 
         private readonly IAppCache _cache;
+        private readonly int _cacheDurationSeconds;
         private readonly PCSSAuthServices.AuthorizationServicesClient _pcssAuthorizationServiceClient;
         private readonly ILogger<AuthorizationService> _logger;
 
@@ -36,7 +37,7 @@ namespace Scv.Api.Services
             _pcssAuthorizationServiceClient = pcssAuthorizationServiceClient;
             _cache = cache;
             _logger = logger;
-            _cache.DefaultCachePolicy.DefaultCacheDurationSeconds = int.Parse(configuration.GetNonEmptyValue("Caching:UserExpiryMinutes")) * 60;
+            _cacheDurationSeconds = int.Parse(configuration.GetNonEmptyValue("Caching:UserExpiryMinutes")) * 60;
         }
 
         #endregion Constructor
@@ -87,7 +88,7 @@ namespace Scv.Api.Services
             {
                 _logger.LogDebug("Cache miss for key {CacheKey}. Fetching data.", key);
                 return await fetchFunction.Invoke();
-            });
+            }, DateTimeOffset.UtcNow.AddSeconds(_cacheDurationSeconds));
         }
 
         #endregion Helpers

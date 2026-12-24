@@ -14,6 +14,7 @@ import {
   CourtClassEnum,
   CourtRoomsJsonInfoType,
   LookupCode,
+  UserInfo,
   UserRecord,
 } from '@/types/common';
 import { criminalAppearancesListType } from '@/types/criminal';
@@ -26,6 +27,10 @@ const sessionInitializations = new WeakMap<CommonStore, Promise<void>>();
 
 const isValidJudgeId = (id: number | null | undefined): id is number =>
   typeof id === 'number' && Number.isInteger(id) && id > 0;
+
+export const hasJasperAccess = (
+  user: Pick<UserInfo, 'isActive' | 'groups' | 'roles'>
+): boolean => user.isActive && !!user.groups?.length && user.roles.length > 0;
 
 export function useSessionInitializer() {
   const commonStore = useCommonStore();
@@ -80,10 +85,11 @@ export function useSessionInitializer() {
         ...user,
         email: authUser.email || user.email || '',
         judgeId: 0,
+        groups: Array.isArray(user.groups) ? user.groups : [],
         permissions: Array.isArray(user.permissions) ? user.permissions : [],
       };
 
-      if (!user.isActive || user.roles.length === 0) {
+      if (!hasJasperAccess(userInfo)) {
         redirectHandlerService.clearAttempt();
         commonStore.$patch({
           userInfo,

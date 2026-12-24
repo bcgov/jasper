@@ -393,6 +393,7 @@ public class UsersControllerTests
             IsActive = true,
             IsPendingRegistration = true,
             JudgeId = judgeId,
+            Groups = ["Judiciary"],
             Roles = ["Judge"]
         };
         _mockUserService.Setup(s => s.GetByIdWithPermissionsAsync(userId)).ReturnsAsync(databaseUser);
@@ -402,6 +403,31 @@ public class UsersControllerTests
         Assert.True(JObject.FromObject(result.Value).Value<bool>("alreadyAuthorized"));
         Assert.Equal("current@example.com", databaseUser.Email);
         Assert.True(databaseUser.IsPendingRegistration);
+        _mockUserService.Verify(s => s.GetByIdAsync(userId), Times.Never);
+        _mockUserService.Verify(s => s.UpdateAsync(It.IsAny<UserDto>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task RequestAccess_ReturnsInvalidAccount_WhenActiveUserLacksResolvedAuthorization(bool hasGroups, bool hasRoles)
+    {
+        var userId = ObjectId.GenerateNewId().ToString();
+        var controller = CreateControllerWithContext([new(CustomClaimTypes.UserId, userId)]);
+        var databaseUser = new UserDto
+        {
+            IsActive = true,
+            GroupIds = ["stored-group-id"],
+            Groups = hasGroups ? ["Judiciary"] : [],
+            RoleIds = ["stored-role-id"],
+            Roles = hasRoles ? ["Judge"] : []
+        };
+        _mockUserService.Setup(s => s.GetByIdWithPermissionsAsync(userId)).ReturnsAsync(databaseUser);
+
+        var result = Assert.IsType<BadRequestObjectResult>(await controller.RequestAccess());
+
+        Assert.Equal("Invalid user. Please contact the JASPER admin.", Assert.Single(Assert.IsType<string[]>(result.Value)));
         _mockUserService.Verify(s => s.GetByIdAsync(userId), Times.Never);
         _mockUserService.Verify(s => s.UpdateAsync(It.IsAny<UserDto>()), Times.Never);
     }

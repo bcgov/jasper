@@ -5,17 +5,20 @@
         <court-files-selector
           v-model="fileNumber"
           :files="selectedFiles"
-          :courtClass="details.courtClassCd"
+          :courtClass="details?.courtClassCd"
         />
       </v-col>
     </v-row>
     <v-container>
-      <v-skeleton-loader
-        class="my-0"
-        type="table"
-        :loading="loading || !isMounted"
-      >
-        <v-row>
+      <v-skeleton-loader class="my-0" type="table" :loading="loading">
+        <v-card
+          v-if="errorMessage && !details"
+          style="min-height: 40px"
+          role="alert"
+        >
+          <span>{{ errorMessage }}</span>
+        </v-card>
+        <v-row v-else-if="details">
           <v-col cols="3" style="overflow-y: auto">
             <CivilSidePanel
               v-if="isDataReady && details"
@@ -67,6 +70,7 @@
     useCommonStore,
     useCourtFileSearchStore,
   } from '@/stores';
+  import { CustomAPIError } from '@/types/ApiResponse';
   import {
     csrRequestsInfoType,
     documentsInfoType,
@@ -89,6 +93,7 @@
   import { CourtDocumentType, DocumentData } from '@/types/shared';
   import { syncSelectedFilesForCurrentCase } from '@/utils/courtFileSelection';
   import { getSingleValue } from '@/utils/utils';
+  import { isAxiosError } from 'axios';
   import base64url from 'base64url';
   import _ from 'underscore';
   import {
@@ -101,6 +106,9 @@
   } from 'vue';
   import { useRoute } from 'vue-router';
   import shared from '../shared';
+
+  const fileLoadErrorMessage =
+    'Unable to load the civil file details. Please try again.';
 
   export default defineComponent({
     components: {
@@ -129,17 +137,15 @@
       const documentsInfo = ref<documentsInfoType[]>([]);
       const providedDocumentsInfo = ref<referenceDocumentsInfoType[]>([]);
       const summaryDocumentsInfo = ref<summaryDocumentsInfoType[]>([]);
-      const details = ref<civilFileDetailsType>({} as civilFileDetailsType);
+      const details = ref<civilFileDetailsType>();
 
       const isDataReady = ref(false);
-      const isMounted = ref(false);
       const downloadCompleted = ref(true);
       const isSealed = ref(false);
       const docIsSealed = ref(false);
       const showSealedWarning = ref(false);
-      const errorCode = ref(0);
-      const errorText = ref('');
-      const loading = ref(false);
+      const errorMessage = ref('');
+      const loading = ref(true);
       const fileNumber = ref('');
       const fileId = ref('');
       const transcripts = ref<TranscriptDocument[]>([]);
@@ -163,17 +169,15 @@
       ]);
 
       watch(fileNumber, () => {
-        reloadCaseDetails();
+        return reloadCaseDetails();
       });
 
       onMounted(() => {
-        loading.value = true;
         const routeFileNumber = getSingleValue(route.params.fileNumber);
         civilFileStore.civilFileInformation.fileNumber = routeFileNumber;
         civilFileStore.updateCivilFile(civilFileStore.civilFileInformation);
         navigateToSection(route.params.section);
         fileNumber.value = routeFileNumber;
-        loading.value = false;
       });
 
       const navigateToSection = (section) => {
@@ -188,26 +192,22 @@
       };
 
       const getFileDetails = () => {
-        errorCode.value = 0;
-        httpService
-          .get<civilFileDetailsType>(
-            'api/files/civil/' + civilFileStore.civilFileInformation.fileNumber
+        const requestedFileNumber =
+          civilFileStore.civilFileInformation.fileNumber;
+
+        return httpService
+          .get<civilFileDetailsType | null>(
+            'api/files/civil/' + requestedFileNumber
           )
           .then(
-            (Response) => Response,
-            (err) => {
-              errorCode.value = err.status;
-              errorText.value = err.statusText;
-              // $bvToast.toast(`Error - ${err.url} - ${err.status} - ${err.statusText}`, {
-              //   title: "An error has occured.",
-              //   variant: "danger",
-              //   autoHideDelay: 10000,
-              // });
-              console.log(err);
-            }
-          )
-          .then((data) => {
-            if (data) {
+            (data) => {
+              if (!data) {
+                if (requestedFileNumber === fileNumber.value) {
+                  errorMessage.value = fileLoadErrorMessage;
+                }
+                return;
+              }
+
               civilFileStore.civilFileInformation.detailsData = data;
               partiesJson.value = data.party;
               adjudicatorRestrictionsJson.value = data.hearingRestriction;
@@ -223,49 +223,54 @@
               // Load transcripts from DARS API
               loadTranscripts(data.physicalFileId);
 
-              if (
+              isDataReady.value =
                 adjudicatorRestrictionsInfo.value.length > 0 ||
                 leftPartiesInfo.length > 0 ||
                 rightPartiesInfo.length > 0 ||
                 documentsInfo.value.length > 0 ||
-                summaryDocumentsInfo.value.length > 0
-              ) {
-                civilFileStore.civilFileInformation.leftPartiesInfo =
-                  leftPartiesInfo;
-                civilFileStore.civilFileInformation.rightPartiesInfo =
-                  rightPartiesInfo;
-                civilFileStore.civilFileInformation.isSealed = isSealed.value;
-                civilFileStore.civilFileInformation.adjudicatorRestrictionsInfo =
-                  adjudicatorRestrictionsInfo.value;
-                civilFileStore.civilFileInformation.documentsInfo =
-                  documentsInfo.value;
-                civilFileStore.civilFileInformation.summaryDocumentsInfo =
-                  summaryDocumentsInfo.value;
-                civilFileStore.civilFileInformation.referenceDocumentInfo =
-                  providedDocumentsInfo.value;
-                civilFileStore.civilFileInformation.categories =
-                  categories.value;
-                civilFileStore.civilFileInformation.providedDocumentCategories =
-                  providedDocumentCategories.value;
-                civilFileStore.updateCivilFile(
-                  civilFileStore.civilFileInformation
-                );
-                showSealedWarning.value = isSealed.value || docIsSealed.value;
-                details.value = {
-                  ...data,
-                  document: documentsDetailsJson,
-                };
-                fileId.value = data.physicalFileId;
-                syncSelectedFilesForCurrentCase(
-                  courtFileSearchStore,
-                  civilFileStore.civilFileInformation.fileNumber,
-                  data.fileNumberTxt
-                );
-                isDataReady.value = true;
-              } else errorCode.value = 200;
-            } else if (errorCode.value == 0) errorCode.value = 200;
+                summaryDocumentsInfo.value.length > 0;
+              const fileInfo = civilFileStore.civilFileInformation;
+              fileInfo.leftPartiesInfo = leftPartiesInfo;
+              fileInfo.rightPartiesInfo = rightPartiesInfo;
+              fileInfo.isSealed = isSealed.value;
+              fileInfo.adjudicatorRestrictionsInfo =
+                adjudicatorRestrictionsInfo.value;
+              fileInfo.documentsInfo = documentsInfo.value;
+              fileInfo.summaryDocumentsInfo = summaryDocumentsInfo.value;
+              fileInfo.referenceDocumentInfo = providedDocumentsInfo.value;
+              fileInfo.categories = categories.value;
+              fileInfo.providedDocumentCategories =
+                providedDocumentCategories.value;
+              if (isDataReady.value) {
+                civilFileStore.updateCivilFile(fileInfo);
+              }
+              showSealedWarning.value = isSealed.value || docIsSealed.value;
+              details.value = {
+                ...data,
+                document: documentsDetailsJson,
+              };
+              fileId.value = data.physicalFileId;
+              syncSelectedFilesForCurrentCase(
+                courtFileSearchStore,
+                fileInfo.fileNumber,
+                data.fileNumberTxt
+              );
+            },
+            (error: unknown) => {
+              if (requestedFileNumber !== fileNumber.value) return;
+              const status =
+                error instanceof CustomAPIError &&
+                isAxiosError(error.originalError)
+                  ? error.originalError.response?.status
+                  : undefined;
+              errorMessage.value =
+                status === 403
+                  ? 'You are not authorized to access this page.'
+                  : fileLoadErrorMessage;
+            }
+          )
+          .finally(() => {
             loading.value = false;
-            isMounted.value = true;
           });
       };
 
@@ -652,6 +657,7 @@
         try {
           const transcriptsData =
             await darsService.getTranscripts(physicalFileId);
+          if (!details.value) return;
           transcripts.value = transcriptsData;
 
           for (const transcript of transcriptsData) {
@@ -759,7 +765,10 @@
       const reloadCaseDetails = () => {
         // Reset the properties to load new case details.
         civilFileStore.civilFileInformation.fileNumber = fileNumber.value;
-        isMounted.value = false;
+        loading.value = true;
+        errorMessage.value = '';
+        details.value = undefined;
+        transcripts.value = [];
         isDataReady.value = false;
         partiesJson.value.length = 0;
         adjudicatorRestrictionsJson.value.length = 0;
@@ -777,14 +786,12 @@
         isSealed.value = false;
         docIsSealed.value = false;
 
-        getFileDetails();
+        return getFileDetails();
       };
 
       return {
-        isMounted,
         isDataReady,
-        errorCode,
-        errorText,
+        errorMessage,
         selectedFiles,
         reloadCaseDetails,
         showAllDocuments,

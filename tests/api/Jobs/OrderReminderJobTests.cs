@@ -34,6 +34,7 @@ public class OrderReminderJobTests : ServiceTestBase
     private readonly Mock<IEmailTemplateService> _mockEmailTemplateService;
     private readonly Mock<IUserService> _mockUserService;
     private readonly Mock<IConfiguration> _mockConfiguration;
+    private readonly Mock<ILocationService> _mockLocationService;
     private readonly IOptions<JobsOrderReminderOptions> _options;
     private readonly OrderReminderJob _job;
 
@@ -48,6 +49,7 @@ public class OrderReminderJobTests : ServiceTestBase
         _mockEmailTemplateService = new Mock<IEmailTemplateService>();
         _mockUserService = new Mock<IUserService>();
         _mockConfiguration = new Mock<IConfiguration>();
+        _mockLocationService = new Mock<ILocationService>();
 
         _options = Options.Create(new JobsOrderReminderOptions
         {
@@ -63,8 +65,32 @@ public class OrderReminderJobTests : ServiceTestBase
             _mockJudgeService.Object,
             _mockEmailTemplateService.Object,
             _mockUserService.Object,
-            _options
+            _options,
+            _mockLocationService.Object
         );
+
+        SetupLocations();
+    }
+
+    private static Scv.Models.Location.Location CreateLocation(string locationId, string regionCd)
+    {
+        var location = Scv.Models.Location.Location.Create("Test Location", "TL", locationId, true, []);
+        location.RegionCd = regionCd;
+        return location;
+    }
+
+    private void SetupLocations(string homeLocationId = "123", string regionCd = "1")
+    {
+        var homeLocation = CreateLocation(homeLocationId, regionCd);
+        var otherLocation = CreateLocation("999", regionCd);
+
+        _mockLocationService
+            .Setup(l => l.GetLocationByLocationIdAsync(homeLocationId))
+            .ReturnsAsync(homeLocation);
+
+        _mockLocationService
+            .Setup(l => l.GetLocationsByRegionCodeAsync(regionCd))
+            .ReturnsAsync([homeLocation, otherLocation]);
     }
 
     private Order CreateTestOrder(int judgeId, double participantId, DateTime entryDate, string priorityType = "High")
@@ -672,9 +698,133 @@ public class OrderReminderJobTests : ServiceTestBase
 
         _mockOrderRepo.Verify(r => r.UpdateAsync(It.IsAny<Order>()), Times.Never);
         _mockEmailTemplateService.Verify(
-            e => e.SendEmailTemplateAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<object>()),
+            e => e.SendEmailTemplateAsync(
+                EmailTemplate.ORDER_REASSIGNMENT,
+                It.IsAny<string>(),
+                It.IsAny<object>()),
             Times.Never
         );
+    }
+
+    [Fact]
+    public async Task Execute_ReassignOrder_SendsNoRAJFoundEmailToSupportWhenNoRAJFound()
+    {
+        var supportAccount = "support@example.com";
+        SetupConfiguration("5", "10", supportAccount: supportAccount);
+
+        var judgeId = 101;
+        var participantId = 123.45;
+        var order = CreateTestOrder(judgeId, participantId, BcTimeZone.Now.AddDays(-11));
+        order.OrderRequest.Referral.PackageId = 98765;
+        order.OrderRequest.Referral.SentToName = "Judge Judy";
+        var judge = CreateTestJudge(judgeId);
+
+        _mockOrderRepo
+            .Setup(r => r.FindAsync(It.IsAny<Expression<Func<Order, bool>>>()))
+            .ReturnsAsync([order]);
+
+        _mockJudgeService
+            .Setup(j => j.GetJudge(judgeId))
+            .ReturnsAsync(judge);
+
+        _mockJudgeService
+            .Setup(j => j.GetJudges(It.IsAny<List<string>>(), It.IsAny<List<string>>()))
+            .ReturnsAsync([]);
+
+        object capturedEmailData = null;
+        _mockEmailTemplateService
+            .Setup(e => e.SendEmailTemplateAsync(
+                EmailTemplate.ORDER_REASSIGNMENT_NO_RAJ_FOUND,
+                supportAccount,
+                It.IsAny<object>()))
+            .Callback<string, string, object>((_, _, data) => capturedEmailData = data)
+            .Returns(Task.CompletedTask);
+
+        await _job.Execute();
+
+        _mockEmailTemplateService.Verify(
+            e => e.SendEmailTemplateAsync(
+                EmailTemplate.ORDER_REASSIGNMENT_NO_RAJ_FOUND,
+                supportAccount,
+                It.IsAny<object>()),
+            Times.Once);
+
+        Assert.NotNull(capturedEmailData);
+        var dataType = capturedEmailData.GetType();
+        Assert.Equal(order.OrderRequest.Referral.PackageId, dataType.GetProperty("PackageId")?.GetValue(capturedEmailData));
+        Assert.Equal("Judge Judy", dataType.GetProperty("JudgeName")?.GetValue(capturedEmailData));
+        _mockOrderRepo.Verify(r => r.UpdateAsync(It.IsAny<Order>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Execute_ReassignOrder_SendsNoRAJFoundEmailToSupportWhenJudgeHasNoHomeLocation()
+    {
+        var supportAccount = "support@example.com";
+        SetupConfiguration("5", "10", supportAccount: supportAccount);
+
+        var judgeId = 101;
+        var order = CreateTestOrder(judgeId, 123.45, BcTimeZone.Now.AddDays(-11));
+        var judge = CreateTestJudge(judgeId);
+        judge.HomeLocationId = null;
+
+        _mockOrderRepo
+            .Setup(r => r.FindAsync(It.IsAny<Expression<Func<Order, bool>>>()))
+            .ReturnsAsync([order]);
+
+        _mockJudgeService
+            .Setup(j => j.GetJudge(judgeId))
+            .ReturnsAsync(judge);
+
+        await _job.Execute();
+
+        _mockLocationService.Verify(l => l.GetLocationByLocationIdAsync(It.IsAny<string>()), Times.Never);
+        _mockJudgeService.Verify(
+            j => j.GetJudges(It.IsAny<List<string>>(), It.IsAny<List<string>>()),
+            Times.Never);
+        _mockEmailTemplateService.Verify(
+            e => e.SendEmailTemplateAsync(
+                EmailTemplate.ORDER_REASSIGNMENT_NO_RAJ_FOUND,
+                supportAccount,
+                It.IsAny<object>()),
+            Times.Once);
+        _mockOrderRepo.Verify(r => r.UpdateAsync(It.IsAny<Order>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Execute_ReassignOrder_DoesNotSendNoRAJFoundEmailWhenRAJFound()
+    {
+        SetupConfiguration("5", "10");
+
+        var judgeId = 101;
+        var rajId = 201;
+        var order = CreateTestOrder(judgeId, 123.45, BcTimeZone.Now.AddDays(-11));
+        var judge = CreateTestJudge(judgeId);
+        var raj = CreateTestRAJ(rajId, 123.46);
+
+        _mockOrderRepo
+            .Setup(r => r.FindAsync(It.IsAny<Expression<Func<Order, bool>>>()))
+            .ReturnsAsync([order]);
+
+        _mockJudgeService
+            .Setup(j => j.GetJudge(judgeId))
+            .ReturnsAsync(judge);
+
+        _mockJudgeService
+            .Setup(j => j.GetJudges(It.IsAny<List<string>>(), It.IsAny<List<string>>()))
+            .ReturnsAsync([raj]);
+
+        _mockUserService
+            .Setup(u => u.GetByJudgeIdAsync(rajId))
+            .ReturnsAsync(CreateTestUser(rajId, "raj@example.com"));
+
+        await _job.Execute();
+
+        _mockEmailTemplateService.Verify(
+            e => e.SendEmailTemplateAsync(
+                EmailTemplate.ORDER_REASSIGNMENT_NO_RAJ_FOUND,
+                It.IsAny<string>(),
+                It.IsAny<object>()),
+            Times.Never);
     }
 
     [Fact]
@@ -954,6 +1104,7 @@ public class OrderReminderJobTests : ServiceTestBase
         var order = CreateTestOrder(judgeId, participantId, reassignmentDate);
         var judge = CreateTestJudge(judgeId);
         judge.HomeLocationId = 456;
+        SetupLocations("456", "2");
 
         _mockOrderRepo
             .Setup(r => r.FindAsync(It.IsAny<Expression<Func<Order, bool>>>()))
@@ -977,6 +1128,8 @@ public class OrderReminderJobTests : ServiceTestBase
                 It.Is<List<string>>(l => l.Contains("456"))),
             Times.Once
         );
+        _mockLocationService.Verify(l => l.GetLocationByLocationIdAsync("456"), Times.Once);
+        _mockLocationService.Verify(l => l.GetLocationsByRegionCodeAsync("2"), Times.Once);
     }
 
     [Fact]

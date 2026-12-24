@@ -30,12 +30,14 @@ public class OrderReminderJob(
     IJudgeService judgeService,
     IEmailTemplateService emailTemplateService,
     IUserService userService,
-    IOptions<JobsOrderReminderOptions> options) : RecurringJobBase<OrderReminderJob>(configuration, cache, mapper, logger)
+    IOptions<JobsOrderReminderOptions> options,
+    ILocationService locationService) : RecurringJobBase<OrderReminderJob>(configuration, cache, mapper, logger)
 {
     private readonly IRepositoryBase<Order> _orderRepo = orderRepo;
     private readonly IJudgeService _judgeService = judgeService;
     private readonly IEmailTemplateService _emailTemplateService = emailTemplateService;
     private readonly IUserService _userService = userService;
+    private readonly ILocationService _locationService = locationService;
     private readonly JobsOrderReminderOptions _options = options.Value;
 
     public override string JobName => nameof(OrderReminderJob);
@@ -145,6 +147,7 @@ public class OrderReminderJob(
             {
                 Logger.LogWarning("No RAJ found for judge {JudgeId} for order {OrderId}",
                     order.OrderRequest.Referral.SentToPartId, order.Id);
+                await SendReassignmentNoRAJFoundNotification(order);
                 return;
             }
 
@@ -187,6 +190,21 @@ public class OrderReminderJob(
             return null;
         }
 
+        // Get all locations within the home location region to determine the region's RAJ.
+        var homeLocation = await _locationService.GetLocationByLocationIdAsync(judge.HomeLocationId.Value.ToString());
+        if (homeLocation == null)
+        {
+            Logger.LogWarning("Home location not found for judge {JudgeId}", judge.Id);
+            return null;
+        }
+
+        var regionLocations = await _locationService.GetLocationsByRegionCodeAsync(homeLocation.RegionCd);
+        var locationIds = regionLocations.Select(l => l.LocationId).ToList();
+
+        Logger.LogInformation("Searching for RAJ for judge {JudgeId} in region {RegionCd} with locations: {LocationIds}",
+            judge.Id, homeLocation.RegionCd, string.Join(", ", locationIds));
+
+
         var relatedRaj = await _judgeService.GetJudges(
             [JudgeService.REGIONAL_ADMIN_JUDGE],
             [judge.HomeLocationId.Value.ToString()]);
@@ -214,6 +232,20 @@ public class OrderReminderJob(
 
         Logger.LogInformation("Reassignment notification sent to RAJ {RajId} for order {OrderId} (count: {Count})",
             raj.PersonId, order.Id, order.ReassignmentNotificationsSent);
+    }
+
+    private async Task SendReassignmentNoRAJFoundNotification(Order order)
+    {
+        var supportAccount = Configuration.GetNonEmptyValue("SUPPORT_ACCOUNT");
+
+        await _emailTemplateService.SendEmailTemplateAsync(
+            EmailTemplate.ORDER_REASSIGNMENT_NO_RAJ_FOUND,
+            supportAccount,
+            new
+            {
+                PackageId = order?.OrderRequest?.Referral?.PackageId,
+                JudgeName = order?.OrderRequest?.Referral?.SentToName
+            });
     }
 
     private async Task<(Person judge, Scv.Models.AccessControlManagement.UserDto user)> GetJudgeAndUserAsync(Order order)

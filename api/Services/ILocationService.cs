@@ -79,4 +79,18 @@ public interface ILocationService
     /// <param name="code">The location code.</param>
     /// <returns>The location short name, or null if the code is not found.</returns>
     Task<string> GetLocationShortNameByCode(string code);
+
+    /// <summary>
+    /// Gets the location with the specified location id.
+    /// </summary>
+    /// <param name="locationId">The location id.</param>
+    /// <returns>The location associated with the specified location id.</returns>
+    Task<Location> GetLocationByLocationIdAsync(string locationId);
+
+    /// <summary>
+    /// Gets the locations associated with the specified region code.
+    /// </summary>
+    /// <param name="regionCode">The region code used to find locations.</param>
+    /// <returns>A task that represents the asynchronous operation. The task result contains a collection of locations.</returns>
+    Task<ICollection<Location>> GetLocationsByRegionCodeAsync(string regionCode);
 }

@@ -197,6 +197,7 @@ public class OrdersController(
     /// <returns>No content on success</returns>
     [HttpPatch]
     [Authorize(AuthenticationSchemes = "SiteMinder, OpenIdConnect", Policy = nameof(ProviderAuthorizationHandler))]
+    [RequestSizeLimit(50_000_000)] // 50 MB
     [Route("{id}/review")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]

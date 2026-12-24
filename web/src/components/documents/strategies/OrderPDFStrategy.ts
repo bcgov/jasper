@@ -18,7 +18,7 @@ import {
   mdiFountainPenTip,
   mdiNotebookOutline,
 } from '@mdi/js';
-import { Instance, ToolbarItem } from '@nutrient-sdk/viewer';
+import type { Instance, ToolbarItem } from '@nutrient-sdk/viewer';
 import { inject, watch, WatchStopHandle } from 'vue';
 import { FilePDFStrategy } from './FilePDFStrategy';
 import { PDFViewerToolbarContext } from './PDFViewerTypes';
@@ -49,6 +49,9 @@ export class OrderPDFStrategy extends FilePDFStrategy {
   private static readonly ID_OPEN_INFORMATION = 'open-information';
   private static readonly ID_OPEN_DOCUMENT_REVIEW = 'open-document-review';
   private static readonly ID_OPEN_SUPPORTING_DOCS = 'open-supporting-documents';
+  // Page-space offsets (PDF points) keeping the signature clear of the page edges.
+  private static readonly PAGE_MARGIN_RIGHT = 48;
+  private static readonly PAGE_MARGIN_BOTTOM = 72;
   private static readonly ID_ADD_SIGNATURE = 'add-signature';
   private static readonly ID_ADD_INITIALS = 'add-initials';
 
@@ -294,6 +297,7 @@ export class OrderPDFStrategy extends FilePDFStrategy {
           description: OrderPDFStrategy.SIGNATURE_DESCRIPTION,
           width: OrderPDFStrategy.DEFAULT_SIGN_IMAGE_WIDTH,
           height: OrderPDFStrategy.DEFAULT_SIGN_IMAGE_HEIGHT,
+          placement: 'bottom-right',
         })
       );
     }
@@ -341,6 +345,7 @@ export class OrderPDFStrategy extends FilePDFStrategy {
       description: string;
       width: number;
       height: number;
+      placement?: 'center' | 'bottom-right';
     }
   ): ToolbarItem {
     return {
@@ -354,7 +359,8 @@ export class OrderPDFStrategy extends FilePDFStrategy {
           config.fetchImage,
           config.description,
           config.width,
-          config.height
+          config.height,
+          config.placement
         ),
     };
   }
@@ -364,7 +370,8 @@ export class OrderPDFStrategy extends FilePDFStrategy {
     fetchImage: () => Promise<Blob>,
     description: string,
     imageWidth: number,
-    imageHeight: number
+    imageHeight: number,
+    placement: 'center' | 'bottom-right' = 'center'
   ): Promise<void> {
     try {
       const { instance, nutrientViewer } = context;
@@ -388,8 +395,14 @@ export class OrderPDFStrategy extends FilePDFStrategy {
         imageAttachmentId: attachmentId,
         description,
         boundingBox: new nutrientViewer.Geometry.Rect({
-          left: (width - fitWidth) / 2,
-          top: (height - fitHeight) / 2,
+          left:
+            placement === 'bottom-right'
+              ? width - fitWidth - OrderPDFStrategy.PAGE_MARGIN_RIGHT
+              : (width - fitWidth) / 2,
+          top:
+            placement === 'bottom-right'
+              ? height - fitHeight - OrderPDFStrategy.PAGE_MARGIN_BOTTOM
+              : (height - fitHeight) / 2,
           width: fitWidth,
           height: fitHeight,
         }),
@@ -403,6 +416,7 @@ export class OrderPDFStrategy extends FilePDFStrategy {
         instance.setSelectedAnnotations(
           nutrientViewer.Immutable.List([created.id])
         );
+        instance.jumpToRect(created.pageIndex, created.boundingBox);
       }
     } catch (error) {
       const errorMessage = `Failed to add ${description.toLowerCase()}`;

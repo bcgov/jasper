@@ -169,7 +169,11 @@ const createMockContext = (
     ImageAnnotation as unknown as {
       new (config: Record<string, unknown>): { id: string };
     }
-  )({ id: 'annotation-id' });
+  )({
+    id: 'annotation-id',
+    pageIndex: 0,
+    boundingBox: { left: 10, top: 20, width: 100, height: 50 },
+  });
 
   return {
     instance: {
@@ -178,6 +182,7 @@ const createMockContext = (
       pageInfoForIndex: vi.fn().mockReturnValue({ width: 600, height: 800 }),
       create: vi.fn().mockResolvedValue([createdAnnotation]),
       setSelectedAnnotations: vi.fn(),
+      jumpToRect: vi.fn(),
       contentDocument: { documentElement: document.createElement('html') },
     },
     nutrientViewer: {
@@ -796,6 +801,17 @@ describe('OrderPDFStrategy', () => {
       expect(context.instance.createAttachment).toHaveBeenCalledWith(blob);
       expect(context.instance.create).toHaveBeenCalled();
       expect(context.instance.setSelectedAnnotations).toHaveBeenCalled();
+      expect(context.instance.jumpToRect).toHaveBeenCalled();
+      const rect = vi.mocked(context.nutrientViewer.Geometry.Rect).mock
+        .calls[0][0] as {
+        left: number;
+        top: number;
+        width: number;
+        height: number;
+      };
+      expect(rect.left + rect.width).toBeLessThanOrEqual(600);
+      expect(rect.left).toBeGreaterThan((600 - rect.width) / 2);
+      expect(rect.top).toBeGreaterThan((800 - rect.height) / 2);
       expect(
         context.nutrientViewer.Annotations.ImageAnnotation
       ).toHaveBeenCalledWith(

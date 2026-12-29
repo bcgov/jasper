@@ -17,8 +17,10 @@ export default defineConfig({
       { find: 'SRC', replacement: resolve(basePath, './src') },
       { find: 'CMP', replacement: resolve(basePath, './src/components') },
     ],
-    deps: {
-      inline: ['vuetify'],
+    server: {
+      deps: {
+        inline: ['vuetify'],
+      },
     },
     css: true,
     environment: 'happy-dom',

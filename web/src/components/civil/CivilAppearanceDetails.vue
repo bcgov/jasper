@@ -70,7 +70,8 @@
   import ScheduledDocuments from '@/components/case-details/civil/appearances/ScheduledDocuments.vue';
   import ScheduledParties from '@/components/case-details/civil/appearances/ScheduledParties.vue';
   import { BinderService, FilesService } from '@/services';
-  import { useCommonStore } from '@/stores';
+  import { useCommonStore, useSnackbarStore } from '@/stores';
+  import { getApiErrorResponse } from '@/types/ApiResponse';
   import {
     CivilAppearanceDetailDocuments,
     CivilAppearanceDetailMethods,
@@ -92,6 +93,7 @@
   );
 
   const commonStore = useCommonStore();
+  const snackbarStore = useSnackbarStore();
 
   const filesService = inject<FilesService>('filesService');
   const binderService = inject<BinderService>('binderService');
@@ -182,6 +184,13 @@
           }) as civilDocumentType
       );
     } catch (error) {
+      if (getApiErrorResponse(error)?.status === 403) {
+        snackbarStore.showSnackbar(
+          'You are not authorized to access this judicial binder.',
+          'error',
+          'Access denied'
+        );
+      }
       console.error(`Error occured while retrieving user's binders: ${error}`);
     } finally {
       binderLoading.value = false;

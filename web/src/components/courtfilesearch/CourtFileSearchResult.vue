@@ -23,6 +23,7 @@
         return-object
         :items="searchResults"
         :item-value="idSelector"
+        :item-selectable="canOpenCase"
       >
         <template
           v-slot:group-header="{ item, columns, isGroupOpen, toggleGroup }"
@@ -53,9 +54,14 @@
           <span v-if="item.sealStatusCd != 'NA'" class="sealed">(Sealed)</span>
         </template>
         <template #[`item.participant`]="{ item }">
-          <a href="#" @click.prevent="emitFilesViewed(item)">
-            {{ [...new Set(item.participant.map((p) => p.fullNm))].join('; ') }}
+          <a
+            v-if="canOpenCase(item)"
+            href="#"
+            @click.prevent="emitFilesViewed(item)"
+          >
+            {{ getPartyNames(item) }}
           </a>
+          <span v-else>{{ getPartyNames(item) }}</span>
         </template>
       </v-data-table-virtual>
     </v-skeleton-loader>
@@ -80,6 +86,7 @@
   import { KeyValueInfo, LookupCode } from '@/types/common';
   import { FileDetail } from '@/types/courtFileSearch';
   import { LocationInfo } from '@/types/courtlist';
+  import { isProhibitedCourtLevel } from '@/utils/courtFileAccess';
   import { getCourtClassLabel } from '@/utils/utils';
   import { mdiFileDocumentOutline } from '@mdi/js';
   import { computed, ref } from 'vue';
@@ -111,6 +118,8 @@
   const idSelector = computed(() =>
     props.isCriminal ? 'mdocJustinNo' : 'physicalFileId'
   );
+  const canOpenCase = (item: FileDetail) =>
+    !isProhibitedCourtLevel(item.courtLevelCd);
   const sortBy = ref([{ key: 'nextApprDt', order: 'desc' }] as const);
 
   const groupBy = ref([
@@ -189,21 +198,34 @@
   const getFormattedFileNumber = (detail: FileDetail) =>
     `${detail.ticketSeriesTxt ?? ''}${detail.fileNumberTxt}${detail.mdocSeqNo ? '-' + detail.mdocSeqNo : ''}${detail.mdocRefTypeCd ? '-' + detail.mdocRefTypeCd : ''}`;
 
+  const getPartyNames = (item: FileDetail) =>
+    [...new Set(item.participant.map((p) => p.fullNm))].join('; ');
+
   const getLocation = (fileHomeAgencyId: string) =>
     props.courtRooms.find((room) => room.code === fileHomeAgencyId)?.name || '';
   const getClass = (courtClassCd: string) =>
     props.classes.find((lookup) => lookup.code === courtClassCd)?.shortDesc ||
     '';
 
-  const handleViewFilesClick = () => emitFilesViewed(selectedItems.value ?? []);
+  const handleViewFilesClick = () => {
+    const id = idSelector.value;
+    const currentSelections = (selectedItems.value ?? []).filter((item) => {
+      if (!item[id]) return true;
+      const matches = props.searchResults.filter(
+        (result) => result[id] === item[id]
+      );
+      return !matches.length || matches.some(canOpenCase);
+    });
+    emitFilesViewed(currentSelections);
+  };
 
   function emitFilesViewed(details: FileDetail | FileDetail[]) {
     const items = Array.isArray(details) ? details : [details];
-    const files = items.map((c) => ({
+    const files = items.filter(canOpenCase).map((c) => ({
       key: c[idSelector.value],
       value: getFormattedFileNumber(c),
     })) as KeyValueInfo[];
-    emit('files-viewed', files);
+    if (files.length) emit('files-viewed', files);
   }
 </script>
 <style scoped>

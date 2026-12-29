@@ -53,6 +53,7 @@
           <court-list-table
             :search="search"
             :data="pairing.tableData"
+            :all-appearances="pairing.table"
             @open-location-info="openLocationInfo"
           />
         </div>
@@ -161,6 +162,7 @@
   const filteredTablePairings = computed<
     {
       card: CourtListCardInfo;
+      table: CourtListAppearance[];
       tableData: CourtListAppearance[];
     }[]
   >(() => {

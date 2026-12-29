@@ -12,6 +12,8 @@ using Microsoft.Extensions.Logging;
 using Scv.Api.Documents;
 using Scv.Api.Infrastructure.Authorization;
 using Scv.Api.Services;
+using Scv.Api.Services.Files;
+using Scv.Core.Exceptions;
 using Scv.Models.Dars;
 
 namespace Scv.Api.Controllers
@@ -252,7 +254,7 @@ namespace Scv.Api.Controllers
 
                 return Ok(new { base64Pdf = result.Base64Pdf });
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not (CourtFileDeniedException or NotFoundException))
             {
                 logger.LogError(
                     ex,

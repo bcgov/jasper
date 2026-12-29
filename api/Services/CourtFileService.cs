@@ -5,6 +5,7 @@ using JCCommon.Clients.FileServices;
 using LazyCache;
 using Microsoft.Extensions.Configuration;
 using Newtonsoft.Json.Serialization;
+using Scv.Api.Services.Files;
 using Scv.Core.ContractResolver;
 using Scv.Core.Helpers.Extensions;
 using Scv.Core.Infrastructure;
@@ -98,12 +99,16 @@ public class CourtFileService : ServiceBase, ICourtFileService
     }
 
     public Task<CriminalFileDetailResponse> GetCriminalFileAsync(string fileId) =>
-        GetDataFromCache(
-            $"{CacheName}-CriminalFile-{_requestAgencyIdentifierId}-{_requestPartId}-{fileId}",
-            () => _filesClient.FilesCriminalGetAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, fileId));
+        CourtFileAccess.GetAuthorizedAsync(
+            () => GetDataFromCache(
+                $"{CacheName}-CriminalFile-{_requestAgencyIdentifierId}-{_requestPartId}-{fileId}",
+                () => _filesClient.FilesCriminalGetAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, fileId)),
+            file => CourtFileAccess.ToCourtLevel(file.CourtLevelCd));
 
     public Task<CivilFileDetailResponse> GetCivilFileAsync(string fileId) =>
-        GetDataFromCache(
-            $"{CacheName}-CivilFile-{_requestAgencyIdentifierId}-{_requestPartId}-{fileId}",
-            () => _filesClient.FilesCivilGetAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, fileId));
+        CourtFileAccess.GetAuthorizedAsync(
+            () => GetDataFromCache(
+                $"{CacheName}-CivilFile-{_requestAgencyIdentifierId}-{_requestPartId}-{fileId}",
+                () => _filesClient.FilesCivilGetAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, fileId)),
+            file => CourtFileAccess.ToCourtLevel(file.CourtLevelCd));
 }

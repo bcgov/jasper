@@ -145,6 +145,7 @@
     SearchModeEnum,
   } from '@/types/courtFileSearch';
   import { LocationInfo } from '@/types/courtlist';
+  import { isProhibitedCourtLevel } from '@/utils/courtFileAccess';
   import { computed, inject, onMounted, reactive, ref } from 'vue';
 
   const CRIMINAL_CODE = 'R';
@@ -435,8 +436,10 @@
       const idSelector = searchCriteria.isCriminal
         ? 'mdocJustinNo'
         : 'physicalFileId';
-      const files = searchResults.value.filter((c) =>
-        selectedFilesFromStore.some((f) => f.key === c[idSelector])
+      const files = searchResults.value.filter(
+        (c) =>
+          !isProhibitedCourtLevel(c.courtLevelCd) &&
+          selectedFilesFromStore.some((f) => f.key === c[idSelector])
       );
       selectedFiles.value = [...files];
     }

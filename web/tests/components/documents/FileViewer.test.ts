@@ -574,6 +574,23 @@ describe('FileViewer.vue', () => {
     expect(wrapper.text()).not.toContain('No documents available to display.');
   });
 
+  it('shows authorization denial for a wrapped 403 without opening the PDF viewer', async () => {
+    const strategy = createBaseStrategy([{ fileName: 'document.pdf' }], {
+      generatePDF: vi.fn().mockRejectedValue(new CustomAPIError('Forbidden', {
+        isAxiosError: true, response: { status: 403 },
+      })),
+    });
+
+    const wrapper = await mountViewer(strategy);
+
+    expect(wrapper.get('[data-testid="viewer-load-error"]').text()).toContain(
+      'You are not authorized to access these documents.'
+    );
+    const pdfContainer = wrapper.get<HTMLDivElement>('.pdf-container');
+    expect(pdfContainer.element.style.display).toBe('none');
+    expect(nutrientViewerMock.load).not.toHaveBeenCalled();
+  });
+
   it('delegates toolbar construction to the strategy with a viewer context', async () => {
     const rawData = [{ fileName: 'doc.pdf' }];
     const setToolbarItems = vi.fn(

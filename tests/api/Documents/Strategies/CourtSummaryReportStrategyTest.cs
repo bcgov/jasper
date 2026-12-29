@@ -1,99 +1,78 @@
 using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Security.Claims;
-using System.Text;
 using System.Threading.Tasks;
 using JCCommon.Clients.FileServices;
-using Microsoft.AspNetCore.WebUtilities;
-using Microsoft.Extensions.Configuration;
 using Moq;
+using Scv.Api.Constants;
 using Scv.Api.Documents.Strategies;
-using Scv.Core.Helpers;
+using Scv.Api.Services.Files;
+using Scv.Core.Helpers.Extensions;
 using Scv.Models.Document;
-using tests.api.Services;
+using tests.api.Fixtures;
 using Xunit;
 
 namespace tests.api.Documents.Strategies;
 
-public class CourtSummaryReportStrategyTest : ServiceTestBase
+public class CourtSummaryReportStrategyTest : IDisposable
 {
-    private Mock<FileServicesClient> _mockFileServicesClient;
-    private Mock<IConfiguration> _mockConfiguration;
-    private ClaimsPrincipal _mockUser;
-    // Starts with %PDF- magic bytes so it passes DocumentHelper.IsPdfOrWordDocumentBase64
-    private readonly byte[] fakeContentBytes = [0x25, 0x50, 0x44, 0x46, 0x2D, .. "fake pdf content"u8.ToArray()];
-
-    public CourtSummaryReportStrategyTest()
-    {
-        SetupFileServiceClient();
-    }
-
-    private void SetupFileServiceClient()
-    {
-        var claims = new List<Claim>
-        {
-            new(CustomClaimTypes.JudgeId, 1.ToString()),
-            new(CustomClaimTypes.JcAgencyCode, "TESTAGENCY"),
-            new(CustomClaimTypes.JcParticipantId, "TESTPART"),
-        };
-
-        var identity = new ClaimsIdentity(claims, "HELLO");
-        _mockUser = new ClaimsPrincipal(identity);
-        _mockFileServicesClient = new Mock<FileServicesClient>(MockBehavior.Strict, this.HttpClient);
-        _mockConfiguration = new Mock<IConfiguration>();
-        var mockSection = Mock.Of<IConfigurationSection>(s => s.Value == "TESTAPP");
-        _mockConfiguration.Setup(c => c.GetSection("Request:ApplicationCd")).Returns(mockSection);
-        var fakeStream = new MemoryStream(fakeContentBytes);
-        var documentResponse = new DocumentResponse
-        {
-            Stream = fakeStream
-        };
-
-        _mockFileServicesClient.Setup(c => c.FilesCivilCourtsummaryreportAsync(
-            It.IsAny<string>(),
-            It.IsAny<string>(),
-            It.IsAny<string>(),
-            It.IsAny<string>(),
-            It.IsAny<string>()
-            )).Returns((string agencyId, string partId, string aId, string bId, string cId) =>
-            Task.FromResult(new JustinReportResponse
-            {
-                ReportContent = Convert.ToBase64String(fakeContentBytes)
-            }));
-    }
+    private const string AppearanceId = "12345";
+    private const string FileId = "67890";
+    private readonly FilesServiceFixture _fixture = new();
 
     [Fact]
     public async Task Invoke_ReturnsMemoryStreamWithDocumentContent()
     {
-        var fakeDocumentId = "test-document-id";
-        var encodedDocumentId = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(fakeDocumentId));
-        var fakeFileId = "file-id";
-        var fakeCorrelationId = "correlation-id";
-        var documentRequest = new PdfDocumentRequestDetails
-        {
-            DocumentId = encodedDocumentId,
-            FileId = fakeFileId,
-            CorrelationId = fakeCorrelationId,
-            CourtLevelCd = "P",
-            CourtClassCd = "Y"
-        };
-        var strategy = new CourtSummaryReportStrategy(_mockConfiguration.Object, _mockFileServicesClient.Object, _mockUser);
-        var resultStream = await strategy.Invoke(documentRequest);
+        var agency = _fixture.Principal.AgencyCode();
+        var participant = _fixture.Principal.ParticipantId();
+        var content = "%PDF-fake pdf content"u8.ToArray();
+        _fixture.MockFileServicesClient.Setup(c => c.FilesCivilGetAsync(agency, participant, "SCV", FileId))
+            .ReturnsAsync(new CivilFileDetailResponse
+            {
+                PhysicalFileId = FileId,
+                Appearance = [new CvfcAppearance { AppearanceId = AppearanceId }]
+            });
+        _fixture.MockFileServicesClient.Setup(c => c.FilesCivilCourtsummaryreportAsync(
+            agency, participant, "SCV", AppearanceId, JustinReportName.CEISR035))
+            .ReturnsAsync(new JustinReportResponse { ReportContent = Convert.ToBase64String(content) });
+
+        var documentRequest = new PdfDocumentRequestDetails { AppearanceId = AppearanceId, FileId = FileId };
+        var strategy = CreateStrategy();
+        using var resultStream = await strategy.Invoke(documentRequest);
 
         Assert.NotNull(resultStream);
-        resultStream.Position = 0;
-        var resultBytes = resultStream.ToArray();
-        Assert.Equal(fakeContentBytes, resultBytes);
+        Assert.Equal(content, resultStream.ToArray());
+    }
+
+    [Fact]
+    public async Task Invoke_ProhibitedFile_DeniesBeforeRetrievingReport()
+    {
+        _fixture.MockFileServicesClient.Setup(c => c.FilesCivilGetAsync(
+            _fixture.Principal.AgencyCode(), _fixture.Principal.ParticipantId(), "SCV", FileId))
+            .ReturnsAsync(new CivilFileDetailResponse { PhysicalFileId = FileId, CourtLevelCd = CivilFileDetailResponseCourtLevelCd.A });
+
+        await Assert.ThrowsAsync<CourtFileDeniedException>(() =>
+            CreateStrategy().Invoke(new PdfDocumentRequestDetails { AppearanceId = AppearanceId, FileId = FileId }));
+    }
+
+    [Fact]
+    public async Task Invoke_MissingCallerCredentials_RejectsBeforeAssociationLookup()
+    {
+        _fixture.WithClaims();
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            CreateStrategy().Invoke(new PdfDocumentRequestDetails { AppearanceId = AppearanceId }));
     }
 
     [Fact]
     public void Type_ReturnsCourtSummary()
     {
-        var strategy = new CourtSummaryReportStrategy(_mockConfiguration.Object, _mockFileServicesClient.Object, _mockUser);
+        var strategy = CreateStrategy();
 
         var type = strategy.Type;
 
         Assert.Equal(DocumentType.CourtSummary, type);
     }
+
+    private CourtSummaryReportStrategy CreateStrategy() => new(() => _fixture.MockFilesService.Object);
+
+    public void Dispose() => _fixture.Dispose();
 }

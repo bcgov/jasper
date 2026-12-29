@@ -19,13 +19,18 @@
     :can-approve="canApprove"
     :review-order="reviewOrder"
   />
-  <div v-show="!loading" ref="pdf-container" class="pdf-container" />
+  <div
+    v-show="!loading && !accessDenied"
+    ref="pdf-container"
+    class="pdf-container"
+  />
 </template>
 
 <script setup lang="ts">
   import type { OrderService } from '@/services';
   import { useCommonStore } from '@/stores';
   import type { OrderReview } from '@/types';
+  import { getApiErrorResponse } from '@/types/ApiResponse';
   import { OrderReviewStatus } from '@/types/common';
   import { arrayBufferToBase64 } from '@/utils/utils';
   import axios from 'axios';
@@ -67,6 +72,7 @@
   const loading = ref(false);
   const emptyStore = ref(false);
   const loadErrorMessage = ref('');
+  const accessDenied = ref(false);
   const showReviewModal = ref(false);
   const canApprove = ref<boolean>(false);
   const sessionId = computed(() => {
@@ -201,6 +207,7 @@
     loading.value = true;
     emptyStore.value = false;
     loadErrorMessage.value = '';
+    accessDenied.value = false;
 
     if (!props.strategy.hasData(sessionId.value)) {
       loading.value = false;
@@ -288,9 +295,11 @@
       console.error('Error loading PDF:', error);
       loading.value = false;
       emptyStore.value = false;
-      loadErrorMessage.value =
-        props.strategy.getLoadErrorMessage?.(error) ??
-        'The document could not be loaded. Please try again.';
+      accessDenied.value = getApiErrorResponse(error)?.status === 403;
+      loadErrorMessage.value = accessDenied.value
+        ? 'You are not authorized to access these documents.'
+        : (props.strategy.getLoadErrorMessage?.(error) ??
+          'The document could not be loaded. Please try again.');
     }
   };
 

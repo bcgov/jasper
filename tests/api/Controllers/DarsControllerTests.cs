@@ -1,14 +1,19 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Bogus;
 using FluentValidation;
 using FluentValidation.Results;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Moq;
+using Scv.Api.Infrastructure.Middleware;
+using Scv.Api.Services.Files;
 using Scv.Models.Dars;
 using Scv.Models.Document;
 using Xunit;
@@ -751,6 +756,30 @@ namespace tests.api.Controllers
             var statusCodeResult = Assert.IsType<ObjectResult>(result);
             Assert.Equal(500, statusCodeResult.StatusCode);
             Assert.Equal("An error occurred while retrieving the transcript document.", statusCodeResult.Value);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task TranscriptEndpoints_PropagateDenialAsForbidden(bool attachment)
+        {
+            var denial = new CourtFileDeniedException();
+            var request = new TranscriptSearchRequest { PhysicalFileId = "100", ReturnChildRecords = true };
+            _mockValidator.Setup(v => v.ValidateAsync(request, It.IsAny<System.Threading.CancellationToken>()))
+                .ReturnsAsync(new FluentValidation.Results.ValidationResult());
+            _mockDarsService.Setup(service => service.GetCompletedDocuments("100", null, true)).ThrowsAsync(denial);
+            _mockDocumentMerger.Setup(merger => merger.MergeDocuments(It.IsAny<PdfDocumentRequest[]>())).ThrowsAsync(denial);
+            var middleware = new ErrorHandlingMiddleware(
+                async _ =>
+                {
+                    await (attachment ? _controller.GetTranscriptDocument("123", "456") : _controller.GetTranscripts(request));
+                },
+                Mock.Of<IWebHostEnvironment>(), Mock.Of<ILogger<ErrorHandlingMiddleware>>(), Options.Create(new JsonOptions()));
+            var context = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
+
+            await middleware.Invoke(context, null);
+
+            Assert.Equal(StatusCodes.Status403Forbidden, context.Response.StatusCode);
         }
 
         #endregion

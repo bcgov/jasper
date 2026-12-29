@@ -7,28 +7,129 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using GdPicture14;
+using JCCommon.Clients.FileServices;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Moq;
+using Scv.Api.Controllers;
 using Scv.Api.Documents;
 using Scv.Api.Documents.Conversion;
 using Scv.Api.Documents.Strategies;
 using Scv.Api.Infrastructure.Options;
 using Scv.Api.Services;
+using Scv.Api.Services.Files;
 using Scv.Core.Exceptions;
+using Scv.Core.Helpers.Extensions;
 using Scv.Models;
 using Scv.Models.Document;
+using tests.api.Fixtures;
 using tests.api.Services;
 using Xunit;
 
 using ScvDocumentType = Scv.Models.Document.DocumentType;
+using Transcripts = DARSCommon.Clients.TranscriptsServices;
 
 namespace tests.api.Documents;
 
 public class DocumentMergerTest : ServiceTestBase
 {
+    [Theory]
+    [InlineData(ScvDocumentType.File)]
+    [InlineData(ScvDocumentType.TransitoryDocument)]
+    public async Task MergeDocuments_BatchContainsCourtFileDenial_PropagatesItAndDisposesRetrievedStreams(ScvDocumentType firstType)
+    {
+        var successful = new PdfDocumentRequest { Type = firstType };
+        var missing = new PdfDocumentRequest { Type = ScvDocumentType.File };
+        var prohibited = new PdfDocumentRequest { Type = ScvDocumentType.File };
+        var retriever = new Mock<IDocumentRetriever>(MockBehavior.Strict);
+        var stream = new DisposalTrackingMemoryStream([1]);
+        var denial = new CourtFileDeniedException();
+        retriever.Setup(service => service.Retrieve(successful, It.IsAny<CancellationToken>())).ReturnsAsync(stream);
+        retriever.Setup(service => service.Retrieve(missing, It.IsAny<CancellationToken>())).ThrowsAsync(new NotFoundException("Missing document."));
+        retriever.Setup(service => service.Retrieve(prohibited, It.IsAny<CancellationToken>())).ThrowsAsync(denial);
+        var merger = CreateMerger(retriever.Object, Mock.Of<IPdfMergePreparationStrategyResolver>(),
+            Mock.Of<ILogger<DocumentMerger>>(), new ConfigurationBuilder().Build(),
+            new DocumentConversionOptions { MaxConcurrentConversions = 3 });
+
+        var error = await Assert.ThrowsAsync<CourtFileDeniedException>(
+            () => merger.MergeDocuments([successful, missing, prohibited]));
+
+        Assert.Same(denial, error);
+        Assert.True(stream.WasDisposed);
+    }
+
+    [Fact]
+    public async Task MergeDocuments_TranscriptDeniedByStrategy_RejectsWholeMixedPdf()
+    {
+        var allowed = new Mock<IDocumentStrategy>();
+        var stream = new DisposalTrackingMemoryStream([1]);
+        allowed.SetupGet(strategy => strategy.Type).Returns(ScvDocumentType.File);
+        allowed.Setup(strategy => strategy.Invoke(It.IsAny<PdfDocumentRequestDetails>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(stream);
+        var transcripts = new Mock<Transcripts.TranscriptsServicesClient>(MockBehavior.Strict, HttpClient);
+        transcripts.Setup(c => c.GetByOrderIdBaseAsync("123", true, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Transcripts.SwaggerResponse<Transcripts.TranscriptsOrdersOrderIdGetOKResponseContent>(
+                200, new Dictionary<string, IEnumerable<string>>(), new()
+                {
+                    Id = 123,
+                    Files = [new Transcripts.Files { Id = 1, PhysicalFileId = "100", CourtLevelCd = "S" }],
+                    Documents = [new Transcripts.Documents { Id = 456, OrderId = 123, Appearances = [new Transcripts.Appearances { FileId = 1 }] }]
+                }));
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string>
+        {
+            ["DARS:LogsheetUrl"] = "https://logsheet.example.com"
+        }).Build();
+        var dars = new DarsService(configuration, Mock.Of<ILogger<DarsService>>(), null, transcripts.Object, null);
+        var strategy = new TranscriptStrategy(transcripts.Object, Mock.Of<ILogger<TranscriptStrategy>>(), () => dars);
+        var retriever = new DocumentRetriever([allowed.Object, strategy], Mock.Of<ILogger<DocumentRetriever>>());
+        var merger = CreateMerger(retriever, Mock.Of<IPdfMergePreparationStrategyResolver>(),
+            Mock.Of<ILogger<DocumentMerger>>(), configuration);
+
+        await Assert.ThrowsAsync<CourtFileDeniedException>(() => merger.MergeDocuments(
+            [
+                new PdfDocumentRequest { Type = ScvDocumentType.File, Data = new PdfDocumentRequestDetails() },
+                new PdfDocumentRequest { Type = ScvDocumentType.Transcript, Data = new PdfDocumentRequestDetails { OrderId = "123", DocumentId = "456" } }
+            ]));
+
+        Assert.True(stream.WasDisposed);
+        transcripts.Verify(c => c.GetAttachmentBaseAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GeneratePdf_ProhibitedReport_RejectsStandardAndConversionAwareMerges(bool conversionAware)
+    {
+        using var fixture = new FilesServiceFixture();
+        const string appearanceId = "12345";
+        fixture.MockFileServicesClient.Setup(c => c.FilesCivilFilecontentAsync(
+            fixture.Principal.AgencyCode(), fixture.Principal.ParticipantId(), "SCV", null, null, null, appearanceId, null))
+            .ReturnsAsync(new CivilFileContent
+            {
+                CivilFile = [new CvfcCivilFile { PhysicalFileID = "100", CourtLevelCd = "S" }]
+            });
+        var companionType = conversionAware ? ScvDocumentType.TransitoryDocument : ScvDocumentType.File;
+        var companion = new Mock<IDocumentStrategy>();
+        companion.SetupGet(strategy => strategy.Type).Returns(companionType);
+        companion.Setup(strategy => strategy.Invoke(It.IsAny<PdfDocumentRequestDetails>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.FromCanceled<MemoryStream>(new CancellationToken(canceled: true)));
+        var retriever = new DocumentRetriever(
+            [companion.Object, new CourtSummaryReportStrategy(() => fixture.MockFilesService.Object)],
+            Mock.Of<ILogger<DocumentRetriever>>());
+        var merger = CreateMerger(retriever, Mock.Of<IPdfMergePreparationStrategyResolver>(),
+            Mock.Of<ILogger<DocumentMerger>>(), new ConfigurationBuilder().Build());
+        var controller = new FilesController(fixture.MockConfiguration.Object, Mock.Of<ILogger<FilesController>>(),
+            merger, fixture.MockFilesService.Object, null, null);
+
+        await Assert.ThrowsAsync<CourtFileDeniedException>(() => controller.GeneratePdf(
+            [
+                new PdfDocumentRequest { Type = companionType, Data = new PdfDocumentRequestDetails() },
+                new PdfDocumentRequest { Type = ScvDocumentType.CourtSummary, Data = new PdfDocumentRequestDetails { AppearanceId = appearanceId } }
+            ]));
+    }
+
     [Theory]
     [InlineData(0, 0)]
     [InlineData(1, 4)]

@@ -1,152 +1,141 @@
-using System.Collections.Generic;
+using System;
 using System.IO;
-using System.Security.Claims;
 using System.Text;
 using System.Threading.Tasks;
 using JCCommon.Clients.FileServices;
 using Microsoft.AspNetCore.WebUtilities;
-using Microsoft.Extensions.Configuration;
 using Moq;
 using Scv.Api.Documents.Strategies;
-using Scv.Core.Helpers;
+using Scv.Core.Exceptions;
+using Scv.Core.Helpers.Extensions;
 using Scv.Models.Document;
-using tests.api.Services;
+using tests.api.Fixtures;
 using Xunit;
 
 namespace tests.api.Documents.Strategies;
 
-public class FileStrategyTest : ServiceTestBase
+public class FileStrategyTest : IDisposable
 {
-    private Mock<FileServicesClient> _mockFileServicesClient;
-    private Mock<IConfiguration> _mockConfiguration;
-    private ClaimsPrincipal _mockUser;
-    private readonly string _fakeContent = "Hello, world!";
-    private readonly byte[] _fakeContentBytes;
-
-    public FileStrategyTest()
-    {
-        _fakeContentBytes = Encoding.UTF8.GetBytes(_fakeContent);
-        SetupFileServiceClient();
-    }
-
-    private void SetupFileServiceClient()
-    {
-        var claims = new List<Claim>
-        {
-            new(CustomClaimTypes.JudgeId, 1.ToString()),
-            new(CustomClaimTypes.ApplicationCode, "TESTAPP"),
-            new(CustomClaimTypes.JcAgencyCode, "TESTAGENCY"),
-            new(CustomClaimTypes.JcParticipantId, "TESTPART"),
-        };
-
-        var identity = new ClaimsIdentity(claims, "HELLO");
-        _mockUser = new ClaimsPrincipal(identity);
-
-        _mockFileServicesClient = new Mock<FileServicesClient>(MockBehavior.Strict, this.HttpClient);
-        _mockConfiguration = new Mock<IConfiguration>();
-        var mockSection = Mock.Of<IConfigurationSection>(s => s.Value == "TESTAPP");
-        _mockConfiguration.Setup(c => c.GetSection("Request:ApplicationCd")).Returns(mockSection);
-        var fakeStream = new MemoryStream(_fakeContentBytes);
-        var documentResponse = new DocumentResponse
-        {
-            Stream = fakeStream
-        };
-
-        _mockFileServicesClient.Setup(c => c.FilesDocumentAsync(
-            It.IsAny<string>(),
-            It.IsAny<string>(),
-            It.IsAny<string>(),
-            It.IsAny<string>(),
-            It.IsAny<string>(),
-            It.IsAny<string>(),
-            It.IsAny<bool>(),
-            It.IsAny<string>()))
-            .ReturnsAsync((string agencyId, string partId, string appCode, string documentId, string fileId, string someOtherId, bool flatten, string correlationId) =>
-            new FileResponse(
-                200,
-                new Dictionary<string, IEnumerable<string>>(),
-                fakeStream,
-                null,
-                null
-            ));
-    }
+    private const string FileId = "file-id";
+    private const string DocumentId = "reference+key/with=characters";
+    private const string CorrelationId = "correlation-id";
+    private static readonly byte[] Content = "Hello, world!"u8.ToArray();
+    private readonly FilesServiceFixture _fixture = new();
 
     [Fact]
     public async Task Invoke_ReturnsMemoryStreamWithDocumentContent()
     {
-        var fakeDocumentId = "test-document-id";
-        var encodedDocumentId = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(fakeDocumentId));
-        var fakeFileId = "file-id";
-        var fakeCorrelationId = "correlation-id";
-        var documentRequest = new PdfDocumentRequestDetails
-        {
-            DocumentId = encodedDocumentId,
-            FileId = fakeFileId,
-            CorrelationId = fakeCorrelationId
-        };
-        var strategy = new FileStrategy(_mockFileServicesClient.Object, _mockUser, _mockConfiguration.Object);
-        var resultStream = await strategy.Invoke(documentRequest);
+        SetupCivilDetail(CivilFileDetailResponseCourtLevelCd.P);
+        SetupDocument(CorrelationId, new FileResponse(200, null, new MemoryStream(Content), null, null));
 
-        Assert.NotNull(resultStream);
-        resultStream.Position = 0;
-        var resultBytes = resultStream.ToArray();
-        Assert.Equal(_fakeContentBytes, resultBytes);
+        var strategy = new FileStrategy(() => _fixture.MockFilesService.Object);
+        using var result = await strategy.Invoke(CreateRequest(CorrelationId));
+
+        Assert.NotNull(result);
+        Assert.Equal(0, result.Position);
+        Assert.Equal(Content, result.ToArray());
     }
 
     [Fact]
     public async Task Invoke_RewindsSourceStreamBeforeCopying()
     {
-        var fakeDocumentId = "test-document-id";
-        var encodedDocumentId = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(fakeDocumentId));
-        var fakeFileId = "file-id";
-        var fakeCorrelationId = "correlation-id";
-        var sourceStream = new MemoryStream(_fakeContentBytes);
-        sourceStream.Position = sourceStream.Length;
+        SetupCivilDetail(CivilFileDetailResponseCourtLevelCd.P);
+        var source = new MemoryStream(Content) { Position = Content.Length };
+        SetupDocument(CorrelationId, new FileResponse(200, null, source, null, null));
 
-        _mockFileServicesClient.Setup(c => c.FilesDocumentAsync(
-            It.IsAny<string>(),
-            It.IsAny<string>(),
-            It.IsAny<string>(),
-            It.IsAny<string>(),
-            It.IsAny<string>(),
-            It.IsAny<string>(),
-            It.IsAny<bool>(),
-            It.IsAny<string>()))
-            .ReturnsAsync(new FileResponse(
-                200,
-                new Dictionary<string, IEnumerable<string>>(),
-                sourceStream,
-                null,
-                null
-            ));
+        var strategy = new FileStrategy(() => _fixture.MockFilesService.Object);
+        using var result = await strategy.Invoke(CreateRequest(CorrelationId));
 
-        var documentRequest = new PdfDocumentRequestDetails
-        {
-            DocumentId = encodedDocumentId,
-            FileId = fakeFileId,
-            CorrelationId = fakeCorrelationId
-        };
-        var strategy = new FileStrategy(_mockFileServicesClient.Object, _mockUser, _mockConfiguration.Object);
-
-        var resultStream = await strategy.Invoke(documentRequest);
-
-        Assert.NotNull(resultStream);
-        Assert.Equal(_fakeContentBytes, resultStream.ToArray());
+        Assert.NotNull(result);
+        Assert.Equal(Content, result.ToArray());
+        Assert.False(source.CanRead);
     }
 
     [Fact]
     public void Type_ReturnsFile()
     {
-        var strategy = new FileStrategy(_mockFileServicesClient.Object, _mockUser, _mockConfiguration.Object);
+        var strategy = new FileStrategy(() => _fixture.MockFilesService.Object);
 
-        var type = strategy.Type;
-
-        Assert.Equal(DocumentType.File, type);
+        Assert.Equal(DocumentType.File, strategy.Type);
     }
-}
 
-// Minimal stub for DocumentResponse to make the test compile
-public class DocumentResponse
-{
-    public Stream Stream { get; set; }
+    [Fact]
+    public async Task Invoke_CriminalFileWithNoCorrelationId_GeneratesAndForwardsIt()
+    {
+        var agencyCode = _fixture.Principal.AgencyCode();
+        var participantId = _fixture.Principal.ParticipantId();
+        var request = CreateRequest();
+        request.IsCriminal = true;
+        _fixture.MockFileServicesClient.Setup(client => client.FilesCriminalGetAsync(agencyCode, participantId, "SCV", FileId))
+            .ReturnsAsync(new CriminalFileDetailResponse { JustinNo = FileId });
+        _fixture.MockFileServicesClient.Setup(client => client.FilesCriminalFilecontentAsync(
+            agencyCode, participantId, "SCV", null, null, null, null, FileId))
+            .ReturnsAsync(new CriminalFileContent
+            {
+                AccusedFile = [new CfcAccusedFile { MdocJustinNo = FileId, Document = [new CfcDocument { ImageId = DocumentId }] }]
+            });
+        _fixture.MockFileServicesClient.Setup(client => client.FilesDocumentAsync(
+            agencyCode, participantId, "SCV", DocumentId, "R", FileId, true, It.IsAny<string>()))
+            .ReturnsAsync(new FileResponse(200, null, new MemoryStream([1]), null, null));
+
+        using var result = await new FileStrategy(() => _fixture.MockFilesService.Object).Invoke(request);
+
+        Assert.True(Guid.TryParse(request.CorrelationId, out _));
+        _fixture.MockFileServicesClient.Verify(client => client.FilesDocumentAsync(
+            agencyCode, participantId, "SCV", DocumentId, "R", FileId, true, request.CorrelationId), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(CivilFileDetailResponseCourtLevelCd.S)]
+    [InlineData(CivilFileDetailResponseCourtLevelCd.A)]
+    public async Task Invoke_ProhibitedFile_PropagatesSameDenialAsDirectRetrieval(CivilFileDetailResponseCourtLevelCd courtLevel)
+    {
+        SetupCivilDetail(courtLevel);
+        var service = _fixture.MockFilesService.Object;
+
+        var directDenial = await Assert.ThrowsAnyAsync<NotAuthorizedException>(() => service.DocumentAsync(DocumentId, false, FileId));
+        var strategyDenial = await Assert.ThrowsAnyAsync<NotAuthorizedException>(() => new FileStrategy(() => service).Invoke(CreateRequest()));
+
+        Assert.Equal(directDenial.Message, strategyDenial.Message);
+        _fixture.MockFileServicesClient.Verify(client => client.FilesCivilGetAsync(
+            _fixture.Principal.AgencyCode(), _fixture.Principal.ParticipantId(), "SCV", FileId), Times.Once);
+        _fixture.MockFileServicesClient.Verify(client => client.FilesDocumentAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<bool?>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Invoke_MissingUserClaims_FailsBeforeRequestingMetadataOrBytes()
+    {
+        _fixture.WithClaims();
+
+        var error = await Assert.ThrowsAsync<ArgumentNullException>(
+            () => new FileStrategy(() => _fixture.MockFilesService.Object).Invoke(CreateRequest()));
+
+        Assert.Equal("requestAgencyIdentifierId", error.ParamName);
+    }
+
+    private void SetupCivilDetail(CivilFileDetailResponseCourtLevelCd courtLevel) =>
+        _fixture.MockFileServicesClient.Setup(client => client.FilesCivilGetAsync(
+            _fixture.Principal.AgencyCode(), _fixture.Principal.ParticipantId(), "SCV", FileId))
+            .ReturnsAsync(new CivilFileDetailResponse
+            {
+                PhysicalFileId = FileId,
+                CourtLevelCd = courtLevel,
+                ReferenceDocument = [new CvfcRefDocument3 { ObjectGuid = DocumentId }]
+            });
+
+    private void SetupDocument(string correlationId, FileResponse response) =>
+        _fixture.MockFileServicesClient.Setup(client => client.FilesDocumentAsync(
+            _fixture.Principal.AgencyCode(), _fixture.Principal.ParticipantId(), "SCV",
+            DocumentId, "I", FileId, true, correlationId)).ReturnsAsync(response);
+
+    private static PdfDocumentRequestDetails CreateRequest(string correlationId = null) => new()
+    {
+        DocumentId = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(DocumentId)),
+        FileId = FileId,
+        CorrelationId = correlationId
+    };
+
+    public void Dispose() => _fixture.Dispose();
 }

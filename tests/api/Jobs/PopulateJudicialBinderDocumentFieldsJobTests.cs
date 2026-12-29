@@ -267,6 +267,53 @@ public class PopulateJudicialBinderDocumentFieldsJobTests
     }
 
     [Fact]
+    public async Task Execute_Should_Not_Update_Binder_When_File_Is_Prohibited()
+    {
+        var fileId = Guid.NewGuid().ToString("N");
+        var binder = CreateTestBinder(fileId, ["doc-1"]);
+
+        _mockBinderService
+            .Setup(s => s.SearchBinders(It.IsAny<SearchBindersCriteria>()))
+            .ReturnsAsync([binder]);
+
+        _filesServiceFixture.MockFileServicesClient
+            .Setup(s => s.FilesCivilGetAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), fileId))
+            .ReturnsAsync(new CivilFileDetailResponse
+            {
+                PhysicalFileId = fileId,
+                CourtLevelCd = CivilFileDetailResponseCourtLevelCd.S,
+                Appearance = [],
+                Document = [],
+                ReferenceDocument = []
+            });
+
+        _filesServiceFixture.MockFileServicesClient
+            .Setup(s => s.FilesCivilFilecontentAsync(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                fileId))
+            .ReturnsAsync((CivilFileContent)null);
+
+        var job = CreateJob();
+        await job.Execute();
+
+        _mockBinderService.Verify(s => s.InternalUpdateAsync(It.IsAny<BinderDto>()), Times.Never);
+        _logger.Verify(
+            l => l.Log(
+                LogLevel.Error,
+                It.IsAny<EventId>(),
+                It.Is<It.IsAnyType>((o, _) => o.ToString()!.Contains("Error processing binder")),
+                It.IsAny<Scv.Core.Exceptions.NotAuthorizedException>(),
+                It.IsAny<Func<It.IsAnyType, Exception, string>>()),
+            Times.Once);
+    }
+
+    [Fact]
     public async Task Execute_Should_Process_Multiple_Binders_With_Mixed_Results()
     {
         var fileId2 = _faker.Random.AlphaNumeric(10);

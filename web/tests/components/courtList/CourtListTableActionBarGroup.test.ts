@@ -1,4 +1,6 @@
 import { CourtListAppearance } from '@/types/courtlist';
+import { useSnackbarStore } from '@/stores';
+import { CustomAPIError } from '@/types/ApiResponse';
 import { flushPromises, mount } from '@vue/test-utils';
 import CourtListTableActionBarGroup from 'CMP/courtlist/CourtListTableActionBarGroup.vue';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -83,6 +85,61 @@ const mockAppearances: CourtListAppearance[] = [
 ];
 
 describe('CourtListTableActionBarGroup.vue', () => {
+  it('excludes prohibited civil rows from binder lookups and prohibited criminal rows from bulk actions', async () => {
+    const provincial = { ...mockAppearances[0], courtLevelCd: 'P' };
+    const supreme = { ...mockAppearances[0], physicalFileId: 'supreme', courtLevelCd: 'S' };
+    const appeal = { ...mockAppearances[3], courtLevelCd: 'A' };
+    const unclassified = mockAppearances[2];
+    const wrapper = createWrapper({ selected: [supreme, provincial, appeal, unclassified] });
+    await flushPromises();
+
+    expect(binderService.getBinders).toHaveBeenCalledTimes(1);
+    expect(binderService.getBinders).toHaveBeenCalledWith(expect.objectContaining({ physicalFileId: unclassified.physicalFileId }));
+    await wrapper.get('[data-testid="view-case-details"]').trigger('click');
+    await wrapper.get('[data-testid="view-key-documents"]').trigger('click');
+    await wrapper.get('[data-testid="view-informations"]').trigger('click');
+    expect(wrapper.emitted('view-case-details')?.[0][0]).toEqual([provincial]);
+    expect(wrapper.emitted('view-key-documents')?.[0]).toEqual([[provincial], []]);
+    expect(wrapper.emitted('view-informations')?.[0]).toEqual([[provincial], ['INITIATING']]);
+  });
+
+  it('excludes late binder results while a file is prohibited and handles a wrapped denial', async () => {
+    const provincial = { ...mockAppearances[2], courtLevelCd: 'P' };
+    const family = mockAppearances[3];
+    const pending = deferred<{ succeeded: boolean; payload: { id: string }[] }>();
+    binderService.getBinders
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ succeeded: true, payload: [] })
+      .mockRejectedValueOnce(new CustomAPIError('Forbidden', {
+        isAxiosError: true, response: { status: 403 },
+      }));
+    const wrapper = createWrapper({ selected: [provincial] });
+
+    await wrapper.setProps({
+      selected: [{ ...provincial, courtLevelCd: 'A' }, family],
+    });
+    pending.resolve({ succeeded: true, payload: [{ id: 'stale' }] });
+    await flushPromises();
+
+    expect(binderService.getBinders).toHaveBeenCalledTimes(2);
+    expect(binderService.getBinders).toHaveBeenLastCalledWith(
+      expect.objectContaining({ physicalFileId: family.physicalFileId })
+    );
+    expect(wrapper.text()).not.toContain('Small Claims file/s');
+    expect(
+      wrapper.get('[data-testid="view-judicial-binders"]').attributes('disabled')
+    ).toBeDefined();
+
+    await wrapper.setProps({ selected: [provincial] });
+    await flushPromises();
+
+    expect(binderService.getBinders).toHaveBeenCalledTimes(3);
+    const button = wrapper.get('[data-testid="view-judicial-binders"]');
+    expect(button.attributes('disabled')).toBeDefined();
+    expect(button.text()).not.toContain('1 / 1');
+    expect(useSnackbarStore().title).toBe('Access denied');
+  });
+
   it('renders grouped ActionBars for each court class', () => {
     const wrapper = createWrapper({ selected: mockAppearances });
 
@@ -239,6 +296,25 @@ describe('CourtListTableActionBarGroup.vue', () => {
         },
         fileNumber: 'C-003',
       },
+    ]);
+  });
+
+  it('keeps a binder action scoped to the clicked court class when other classes are selected', async () => {
+    binderService.getBinders.mockImplementation(async ({ physicalFileId }) => ({
+      succeeded: true,
+      payload: [{ id: physicalFileId, labels: { physicalFileId }, documents: [] }],
+    }));
+    const wrapper = createWrapper({
+      selected: mockAppearances.filter((appearance) => ['C', 'F'].includes(appearance.courtClassCd)),
+    });
+    await flushPromises();
+
+    const buttons = wrapper.findAll('[data-testid="view-judicial-binders"]');
+    expect(buttons).toHaveLength(2);
+    await buttons[0].trigger('click');
+
+    expect(wrapper.emitted('view-judicial-binders')?.[0][0]).toEqual([
+      expect.objectContaining({ labels: expect.objectContaining({ physicalFileId: 'file-003' }) }),
     ]);
   });
 

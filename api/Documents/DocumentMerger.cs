@@ -11,6 +11,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Scv.Api.Documents.Conversion;
 using Scv.Api.Infrastructure.Options;
+using Scv.Api.Services.Files;
 using Scv.Models.Document;
 
 namespace Scv.Api.Documents;
@@ -213,15 +214,17 @@ public class DocumentMerger(
                         retrievalCancellation.Token, retrievalCancellation))
                     .ToArray();
                 (int Index, MemoryStream Stream)[] batch;
+                var retrieval = Task.WhenAll(tasks);
                 try
                 {
-                    batch = await Task.WhenAll(tasks);
+                    batch = await retrieval;
                 }
                 catch
                 {
                     await Task.WhenAll(tasks
                         .Where(task => task.IsCompletedSuccessfully)
                         .Select(task => task.Result.Stream.DisposeAsync().AsTask()));
+                    CourtFileAccess.RethrowDenial(retrieval.Exception);
                     throw;
                 }
 
@@ -537,9 +540,10 @@ public class DocumentMerger(
                 .Select(index => RetrieveStream(index, documentRequests[index], retrievalToken, retrievalCancellation))
                 .ToArray();
             (int Index, MemoryStream Stream)[] batchResults;
+            var retrieval = Task.WhenAll(retrieveTasks);
             try
             {
-                batchResults = await Task.WhenAll(retrieveTasks);
+                batchResults = await retrieval;
             }
             catch
             {
@@ -547,6 +551,7 @@ public class DocumentMerger(
                 {
                     await task.Result.Stream.DisposeAsync();
                 }
+                CourtFileAccess.RethrowDenial(retrieval.Exception);
                 throw;
             }
 

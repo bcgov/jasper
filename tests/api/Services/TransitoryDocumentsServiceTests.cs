@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Bogus;
@@ -12,6 +14,8 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Moq;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using Scv.Api.Infrastructure.Authentication;
 using Scv.Api.Infrastructure.Mappings;
 using Scv.Api.Infrastructure.Options;
@@ -25,6 +29,10 @@ namespace tests.api.Services;
 
 public class TransitoryDocumentsServiceTests : ServiceTestBase
 {
+    private const string SearchLocationId = "123";
+    private const string ValidationErrorJson = """{"errors":{"path":["Upstream validation detail"]}}""";
+    private const string LegacyErrorDetail = "Rejected by P-drive";
+    private const string LegacyErrorJson = "\"" + LegacyErrorDetail + "\"";
     private readonly Mock<ILogger<TransitoryDocumentsService>> _mockLogger;
     private readonly Mock<IConfiguration> _mockConfig;
     private readonly Faker _faker;
@@ -57,7 +65,8 @@ public class TransitoryDocumentsServiceTests : ServiceTestBase
         Mock<IKeycloakTokenService> mockKeycloakTokenService) SetupService(
             List<TDCommon.Clients.DocumentsServices.FileMetadataDto> searchResults = null,
             Scv.Models.Location.Location location = null,
-            JCRegion region = null)
+            JCRegion region = null,
+            ITransitoryDocumentsClientService tdClient = null)
     {
         var mockTdClient = new Mock<ITransitoryDocumentsClientService>();
         var mockKeycloakTokenService = new Mock<IKeycloakTokenService>();
@@ -103,7 +112,7 @@ public class TransitoryDocumentsServiceTests : ServiceTestBase
 
         var service = new TransitoryDocumentsService(
             _mockLogger.Object,
-            mockTdClient.Object,
+            tdClient ?? mockTdClient.Object,
             mockLocationService.Object,
             mockKeycloakTokenService.Object,
             keycloakOptions,
@@ -113,6 +122,34 @@ public class TransitoryDocumentsServiceTests : ServiceTestBase
                 new MemoryCacheProvider(new MemoryCache(new MemoryCacheOptions())))));
 
         return (service, mockTdClient, mockLocationService, mockKeycloakTokenService);
+    }
+
+    private (TransitoryDocumentsService service, Mock<ITransitoryDocumentsClientService> mockTdClient)
+        SetupSearchService(ITransitoryDocumentsClientService tdClient = null)
+    {
+        var location = Scv.Models.Location.Location.Create("Test court", SearchLocationId, SearchLocationId, true, []);
+        location.ShortName = "Test";
+        location.AgencyIdentifierCd = "TST";
+        var region = new JCRegion { RegionId = 1, RegionName = "Test region" };
+
+        var (service, mockTdClient, _, _) = SetupService(location: location, region: region, tdClient: tdClient);
+        return (service, mockTdClient);
+    }
+
+    private TransitoryDocumentsClientService SetupHttpError(HttpStatusCode statusCode, string json)
+    {
+        SetupMockResponse(statusCode, JToken.Parse(json));
+        return new TransitoryDocumentsClientService(new TransitoryDocumentsClient(HttpClient));
+    }
+
+    private void VerifyErrorLog(string message, Exception exception = null)
+    {
+        _mockLogger.Verify(logger => logger.Log(
+            LogLevel.Error,
+            It.IsAny<EventId>(),
+            It.Is<It.IsAnyType>((state, _) => state.ToString() == message),
+            exception,
+            It.IsAny<Func<It.IsAnyType, Exception, string>>()), Times.Once);
     }
 
     #region ListSharedDocuments Tests
@@ -178,6 +215,59 @@ public class TransitoryDocumentsServiceTests : ServiceTestBase
                 r.RegionCode == region.RegionId.ToString() &&
                 r.RegionName == region.RegionName),
             It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, null)]
+    [InlineData(true, "")]
+    [InlineData(true, @"CTR001\Filings\Issued Orders")]
+    public async Task ListSharedDocuments_ShouldPreserveDirectoryMetadata_FromPDriveResponseAndCache(
+        bool includeRelativeDirectory, string relativeDirectory)
+    {
+        // Arrange
+        const string roomCode = "CTR001";
+        const string date = "2025-10-31";
+        var matchedRoomFolder = relativeDirectory == string.Empty ? null : roomCode;
+        var relativePath = matchedRoomFolder == null
+            ? $@"Test region\Test court\{date}\test.pdf"
+            : $@"Test region\Test court\{date}\{roomCode}\Filings\Issued Orders\test.pdf";
+        var documentJson = new JObject
+        {
+            ["fileName"] = "test.pdf",
+            ["extension"] = ".pdf",
+            ["sizeBytes"] = 1024,
+            ["createdUtc"] = "2025-10-31T17:30:00Z",
+            ["relativePath"] = relativePath,
+            ["matchedRoomFolder"] = new JValue(matchedRoomFolder)
+        };
+        if (includeRelativeDirectory)
+        {
+            documentJson["relativeDirectory"] = new JValue(relativeDirectory);
+        }
+
+        SetupMockResponse(HttpStatusCode.OK, new JArray(documentJson));
+        var client = new TransitoryDocumentsClientService(new TransitoryDocumentsClient(HttpClient));
+        var (service, _) = SetupSearchService(client);
+
+        // Act
+        var firstResult = await service.ListSharedDocuments(SearchLocationId, roomCode, date);
+        var cachedResult = await service.ListSharedDocuments(SearchLocationId, roomCode, date);
+
+        // Assert
+        Assert.False(firstResult.IsCached);
+        Assert.True(cachedResult.IsCached);
+        Assert.Equal(firstResult.RetrievedAtUtc, cachedResult.RetrievedAtUtc);
+        foreach (var result in new[] { firstResult, cachedResult })
+        {
+            var document = Assert.Single(result.Documents);
+            Assert.Equal(relativeDirectory, document.RelativeDirectory);
+            Assert.Equal(relativePath, document.RelativePath);
+            Assert.Equal(matchedRoomFolder, document.MatchedRoomFolder);
+        }
+
+        VerifyHttpRequest(HttpMethod.Post, "api/documents/search");
+        MockHandler.VerifyNoOtherCalls();
     }
 
     [Fact]
@@ -302,6 +392,62 @@ public class TransitoryDocumentsServiceTests : ServiceTestBase
                 It.IsAny<TransitoryDocumentSearchRequest>(),
                 It.IsAny<CancellationToken>()),
             Times.Once);
+    }
+
+    [Fact]
+    public async Task ListSharedDocuments_ShouldLogAndWrapLegacyStringException()
+    {
+        // Arrange
+        var (service, mockTdClient) = SetupSearchService();
+        var upstreamException = new ApiException<string>(
+            "Bad Request", 400, LegacyErrorJson, new Dictionary<string, IEnumerable<string>>(), LegacyErrorDetail, null);
+        mockTdClient
+            .Setup(client => client.SearchAsync(It.IsAny<TransitoryDocumentSearchRequest>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(upstreamException);
+
+        // Act & Assert
+        var exception = await Assert.ThrowsAsync<ApiException>(() =>
+            service.ListSharedDocuments(SearchLocationId, "101", "2025-10-31"));
+        Assert.Equal(upstreamException.StatusCode, exception.StatusCode);
+        Assert.Equal(upstreamException.Response, exception.Response);
+        Assert.Same(upstreamException.Headers, exception.Headers);
+        Assert.Same(upstreamException, exception.InnerException);
+        VerifyErrorLog(
+            $"API Exception when calling Transitory Documents API: {upstreamException.Message}, result: {LegacyErrorDetail}",
+            upstreamException);
+    }
+
+    [Theory]
+    [InlineData(ValidationErrorJson, typeof(ApiException<ValidationProblemDetails>), false)]
+    [InlineData(LegacyErrorJson, typeof(ApiException), true)]
+    [InlineData("null", typeof(ApiException), false)]
+    public async Task ListSharedDocuments_ShouldLogAndPropagateGeneratedBadRequest(
+        string json, Type exceptionType, bool deserializationFailed)
+    {
+        // Arrange
+        var client = SetupHttpError(HttpStatusCode.BadRequest, json);
+        var (service, _) = SetupSearchService(client);
+
+        // Act & Assert
+        var exception = (ApiException)await Assert.ThrowsAsync(exceptionType, () =>
+            service.ListSharedDocuments(SearchLocationId, "101", "2025-10-31"));
+        Assert.Equal(400, exception.StatusCode);
+        Assert.Equal(deserializationFailed, exception.InnerException is JsonException);
+        VerifyErrorLog("API Exception when calling Transitory Documents API. Status: 400");
+    }
+
+    [Fact]
+    public async Task ListSharedDocuments_ShouldPropagateUntypedNonBadRequestWithoutLoggingIt()
+    {
+        // Arrange
+        var client = SetupHttpError(HttpStatusCode.InternalServerError, LegacyErrorJson);
+        var (service, _) = SetupSearchService(client);
+
+        // Act & Assert
+        var exception = await Assert.ThrowsAsync<ApiException>(() =>
+            service.ListSharedDocuments(SearchLocationId, "101", "2025-10-31"));
+        Assert.Equal(500, exception.StatusCode);
+        Assert.DoesNotContain(_mockLogger.Invocations, invocation => invocation.Arguments[0] is LogLevel.Error);
     }
 
     [Fact]
@@ -936,7 +1082,7 @@ public class TransitoryDocumentsServiceTests : ServiceTestBase
     }
 
     [Theory]
-    [InlineData(400, typeof(BadRequestException), "Invalid file path")]
+    [InlineData(400, typeof(BadRequestException), "Invalid file path: " + LegacyErrorDetail)]
     [InlineData(401, typeof(NotAuthorizedException), "Unauthorized access to file")]
     [InlineData(403, typeof(NotAuthorizedException), "Access to file is forbidden")]
     [InlineData(404, typeof(NotFoundException), "File not found")]
@@ -945,23 +1091,53 @@ public class TransitoryDocumentsServiceTests : ServiceTestBase
     {
         // Arrange
         var path = "/path/to/file.pdf";
-        var errorMessage = _faker.Lorem.Sentence();
 
         var (service, mockTdClient, _, _) = SetupService();
 
         mockTdClient
             .Setup(c => c.ContentAsync(path, It.IsAny<CancellationToken>()))
             .ThrowsAsync(new ApiException<string>(
-                errorMessage,
+                "P-drive error",
                 statusCode,
-                errorMessage,
+                LegacyErrorJson,
                 new Dictionary<string, IEnumerable<string>>(),
-                errorMessage,
+                LegacyErrorDetail,
                 null));
 
         // Act & Assert
         var exception = await Assert.ThrowsAsync(exceptionType, () => service.DownloadFile(path));
         Assert.Contains(expectedMessagePart, exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData(ValidationErrorJson)]
+    [InlineData(LegacyErrorJson)]
+    [InlineData("null")]
+    public async Task DownloadFile_ShouldTranslateGeneratedBadRequestWithoutExposingResponse(string json)
+    {
+        // Arrange
+        const string path = "/path/to/file.pdf";
+        var client = SetupHttpError(HttpStatusCode.BadRequest, json);
+        var (service, _, _, _) = SetupService(tdClient: client);
+
+        // Act & Assert
+        var exception = await Assert.ThrowsAsync<BadRequestException>(() => service.DownloadFile(path));
+        Assert.Equal("Invalid file path.", exception.Message);
+        Assert.Null(exception.InnerException);
+        VerifyErrorLog($"API Exception when downloading file from path: {path}. Status: 400");
+    }
+
+    [Fact]
+    public async Task DownloadFile_ShouldPropagateUntypedNonBadRequest()
+    {
+        // Arrange
+        var client = SetupHttpError(HttpStatusCode.InternalServerError, LegacyErrorJson);
+        var (service, _, _, _) = SetupService(tdClient: client);
+
+        // Act & Assert
+        var exception = await Assert.ThrowsAsync<ApiException>(() => service.DownloadFile("/path/to/file.pdf"));
+        Assert.Equal(500, exception.StatusCode);
+        Assert.DoesNotContain(_mockLogger.Invocations, invocation => invocation.Arguments[0] is LogLevel.Error);
     }
 
     [Fact]

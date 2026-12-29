@@ -220,7 +220,8 @@ namespace Scv.TdApi.Services
                 SizeBytes = file.SizeBytes,
                 CreatedUtc = file.CreatedUtc,
                 RelativePath = relativePath,
-                MatchedRoomFolder = file.RelativeDirectory?.Split(Path.DirectorySeparatorChar).FirstOrDefault()
+                MatchedRoomFolder = file.RelativeDirectory?.Split(Path.DirectorySeparatorChar).FirstOrDefault(),
+                RelativeDirectory = file.RelativeDirectory?.Replace('/', '\\').Trim('\\') ?? string.Empty
             };
         }
 

@@ -5,6 +5,7 @@ export interface FileMetadataDto {
   createdUtc: string;
   relativePath: string;
   matchedRoomFolder: string | null;
+  relativeDirectory?: string | null;
 }
 
 export interface TransitoryDocumentSearchResponse {

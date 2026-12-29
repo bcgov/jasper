@@ -69,6 +69,14 @@ locals {
   }
 }
 
+resource "aws_cloudwatch_log_group" "lambda" {
+  for_each = local.lambda_functions
+
+  name              = "/aws/lambda/${var.app_name}-${each.key}-lambda-${var.environment}"
+  retention_in_days = 90
+  kms_key_id        = var.kms_key_arn
+}
+
 resource "aws_lambda_function" "lambda" {
   for_each = local.lambda_functions
 
@@ -107,6 +115,8 @@ resource "aws_lambda_function" "lambda" {
   tracing_config {
     mode = "Active"
   }
+
+  depends_on = [aws_cloudwatch_log_group.lambda]
 }
 
 resource "aws_lambda_permission" "lambda_permissions" {

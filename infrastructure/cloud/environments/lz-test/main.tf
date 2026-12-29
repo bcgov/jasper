@@ -174,6 +174,7 @@ module "lambda" {
   efs_mount_path                    = var.efs_config.mount_path
   region                            = var.region
   account_id                        = data.aws_caller_identity.current.account_id
+  kms_key_arn                       = module.initial.kms_key_arn
   get_assigned_cases_lambda_timeout = var.get_assigned_cases_lambda_timeout
 }
 

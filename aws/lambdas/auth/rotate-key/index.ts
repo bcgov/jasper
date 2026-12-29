@@ -8,21 +8,21 @@ export const handler = async (
   event: APIGatewayEvent,
   context: Context
 ): Promise<APIGatewayProxyResult> => {
-  console.log(`Event: ${JSON.stringify(event, null, 2)}`);
-  console.log(`Context: ${JSON.stringify(context, null, 2)}`);
-
   const logger = new Logger({
     serviceName: "auth.rotate-key",
   });
+  const requestId = event.requestContext?.requestId ?? context.awsRequestId;
+
+  logger.info("Rotate key request received", { requestId });
 
   try {
-    logger.info("Rotating verifyKey.");
     await updateSecret();
-    logger.info("Successfully rotated verifyKey");
 
-    logger.info("Restarting ECS Services to pickup updated VerifyKey.");
     await restartECSServices();
-    logger.info("Restart completed.");
+    logger.info("Rotate key outcome", {
+      requestId,
+      outcome: "success",
+    });
 
     return {
       statusCode: 200,
@@ -31,8 +31,11 @@ export const handler = async (
           "Successfully rotated the key and restarted the ECS Service/TD",
       }),
     };
-  } catch (error) {
-    logger.error(error);
+  } catch {
+    logger.error("Rotate key outcome", {
+      requestId,
+      outcome: "failure",
+    });
 
     return {
       statusCode: 500,

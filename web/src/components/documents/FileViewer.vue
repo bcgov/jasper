@@ -16,6 +16,7 @@
 
   <ReviewModal
     v-model="showReviewModal"
+    :order="activeReviewOrder"
     :can-approve="canApprove"
     :review-order="reviewOrder"
   />
@@ -25,7 +26,7 @@
 <script setup lang="ts">
   import type { OrderService } from '@/services';
   import { useCommonStore } from '@/stores';
-  import type { OrderReview } from '@/types';
+  import type { Order, OrderReview } from '@/types';
   import { OrderReviewStatus } from '@/types/common';
   import { arrayBufferToBase64 } from '@/utils/utils';
   import axios from 'axios';
@@ -43,6 +44,7 @@
     onMounted,
     onUnmounted,
     ref,
+    shallowRef,
   } from 'vue';
   import { useRoute } from 'vue-router';
   import ReviewModal from './ReviewModal.vue';
@@ -68,6 +70,7 @@
   const emptyStore = ref(false);
   const loadErrorMessage = ref('');
   const showReviewModal = ref(false);
+  const activeReviewOrder = shallowRef<Order | null>(null);
   const canApprove = ref<boolean>(false);
   const sessionId = computed(() => {
     const value = route.query.sessionId;
@@ -507,8 +510,9 @@
       return;
     }
 
-    // If the user 'submitted' the Order and did not upload a supporting document, export the flattened PDF
+    // Export only for submissions that use the viewer PDF.
     if (
+      !orderReview.deskOrderDetails &&
       (orderReview.status === OrderReviewStatus.Approved ||
         orderReview.status === OrderReviewStatus.OrderMade) &&
       !orderReview.supportingDocumentData
@@ -526,7 +530,8 @@
       nutrientViewer,
       rawData,
       resolveInformationContext,
-      openReviewModal: () => {
+      openReviewModal: (order) => {
+        activeReviewOrder.value = order;
         showReviewModal.value = true;
       },
       updateCanApprove,

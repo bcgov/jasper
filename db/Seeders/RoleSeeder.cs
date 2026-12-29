@@ -411,7 +411,8 @@ public class RoleSeeder(ILogger<RoleSeeder> logger) : SeederBase<JasperDbContext
             Permission.VIEW_TRANSITORY_DOCUMENTS,
             Permission.LIST_TRANSITORY_DOCUMENTS,
             Permission.VIEW_ORDERS_DASHBOARD,
-            Permission.USE_ENHANCED_COURT_LOCATION
+            Permission.USE_ENHANCED_COURT_LOCATION,
+            Permission.USE_FAMILY_DESK_ORDER_EDITOR
         ];
     }
     #endregion Judiciary Group Permissions

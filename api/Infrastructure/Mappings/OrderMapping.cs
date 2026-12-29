@@ -16,12 +16,14 @@ public class OrderMapping : IRegister
             .Map(dest => dest.CreatedDate, src => src.Ent_Dtm)
             .Map(dest => dest.UpdatedDate, src => src.Upd_Dtm)
             .Map(dest => dest.DocumentData, src => ToBase64OrNull(src.DocumentData))
-            .Map(dest => dest.SupportingDocumentData, src => ToBase64OrNull(src.SupportingDocumentData));
+            .Map(dest => dest.SupportingDocumentData, src => ToBase64OrNull(src.SupportingDocumentData))
+            .Map(dest => dest.DeskOrderDetails, src => src.DeskOrderDetails);
 
         config.NewConfig<OrderDto, Order>()
             .Ignore(dest => dest.Id)
             .Map(dest => dest.DocumentData, src => FromBase64OrNull(src.DocumentData))
             .Map(dest => dest.SupportingDocumentData, src => FromBase64OrNull(src.SupportingDocumentData))
+            .Map(dest => dest.DeskOrderDetails, src => src.DeskOrderDetails)
             .Ignore(dest => dest.Ent_Dtm)
             .Ignore(dest => dest.Ent_UserId)
             .Ignore(dest => dest.Upd_Dtm)
@@ -31,6 +33,7 @@ public class OrderMapping : IRegister
 
         config.NewConfig<OrderReviewDto, OrderDto>()
             .IgnoreNullValues(true)
+            .Ignore(dest => dest.DeskOrderDetails)
             .Map(dest => dest.ProcessedDate, src => DateTime.UtcNow)
             .Map(dest => dest.UpdatedDate, src => DateTime.UtcNow);
 
@@ -111,6 +114,15 @@ public class OrderMapping : IRegister
         var data = !string.IsNullOrWhiteSpace(src.DocumentData)
             ? src.DocumentData
             : src.SupportingDocumentData;
+
+        if (string.IsNullOrWhiteSpace(data)
+            && src.Status == OrderStatus.OrderMade
+            && !src.Signed
+            && src.DeskOrderDetails != null
+            && src.OrderRequest?.Referral?.CourtListTypeCd == CourtListTypeDescriptor.PROVINCIAL_COURT_DESK_ORDER_FAMILY_LIST_TYPE)
+        {
+            return [];
+        }
 
         return FromBase64OrThrow(data, nameof(src.DocumentData));
     }

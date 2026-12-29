@@ -65,6 +65,7 @@ namespace Scv.Db.Models
 
         // Orders
         public const string VIEW_ORDERS_DASHBOARD = "VIEW_ORDERS_DASHBOARD";
+        public const string USE_FAMILY_DESK_ORDER_EDITOR = "USE_FAMILY_DESK_ORDER_EDITOR";
 
         // Others
         public const string ACCESS_DARS = "ACCESS_DARS";
@@ -426,6 +427,13 @@ namespace Scv.Db.Models
                 Code = USE_ENHANCED_COURT_LOCATION,
                 Name = "Use Enhanced Court Location",
                 Description = "Permissions to use enhanced court location",
+                IsActive = true
+            },
+            new Permission
+            {
+                Code = USE_FAMILY_DESK_ORDER_EDITOR,
+                Name = "Use Family Desk Order Editor",
+                Description = "Permissions to use the Family Desk Order Editor",
                 IsActive = true
             }
         ];

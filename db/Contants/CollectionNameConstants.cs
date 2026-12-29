@@ -15,6 +15,7 @@ public static class CollectionNameConstants
     public const string GROUPS = "groups";
     public const string GROUP_ALIASES = "group_aliases";
     public const string ORDERS = "orders";
+    public const string ORDER_TERM_TEMPLATES = "order_term_templates";
     public const string PERMISSIONS = "permissions";
     public const string QUICK_LINKS = "quick_links";
     public const string ROLES = "roles";

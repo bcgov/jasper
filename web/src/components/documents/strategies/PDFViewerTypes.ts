@@ -1,4 +1,4 @@
-import { OrderReview } from '@/types';
+import type { Order, OrderReview } from '@/types';
 import type NutrientViewer from '@nutrient-sdk/viewer';
 import { Instance, ToolbarItem } from '@nutrient-sdk/viewer';
 
@@ -80,6 +80,6 @@ export interface PDFViewerToolbarContext {
   resolveInformationContext: (
     rawData: unknown
   ) => PDFViewerInformationContext | undefined;
-  openReviewModal: () => void;
+  openReviewModal: (order: Order) => void;
   updateCanApprove: () => Promise<void>;
 }

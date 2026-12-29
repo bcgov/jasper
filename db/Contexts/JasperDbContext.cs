@@ -20,6 +20,7 @@ public class JasperDbContext(DbContextOptions<JasperDbContext> options) : DbCont
     public DbSet<Constant> Constants { get; set; }
     public DbSet<QuickLink> QuickLinks { get; set; }
     public DbSet<Order> Orders { get; set; }
+    public DbSet<OrderTermTemplate> OrderTermTemplates { get; set; }
     public DbSet<EmailTemplate> EmailTemplates { get; set; }
     public DbSet<CourtLocation> CourtLocations { get; set; }
     public DbSet<UserArtifact> UserArtifacts { get; set; }
@@ -45,7 +46,12 @@ public class JasperDbContext(DbContextOptions<JasperDbContext> options) : DbCont
         modelBuilder.Entity<Case>(rj => rj.HasKey(r => r.Id));
         modelBuilder.Entity<Constant>(c => c.HasKey(c => c.Id));
         modelBuilder.Entity<QuickLink>(ql => ql.HasKey(q => q.Id));
-        modelBuilder.Entity<Order>(o => o.HasKey(o => o.Id));
+        modelBuilder.Entity<Order>(o =>
+        {
+            o.HasKey(o => o.Id);
+            o.OwnsOne(order => order.DeskOrderDetails, details => details.OwnsMany(review => review.OrderTerms));
+        });
+        modelBuilder.Entity<OrderTermTemplate>(t => t.HasKey(t => t.Id));
         modelBuilder.Entity<EmailTemplate>(o => o.HasKey(o => o.Id));
         modelBuilder.Entity<CourtLocation>(cl => cl.HasKey(cl => cl.Id));
         modelBuilder.Entity<UserArtifact>(ua =>

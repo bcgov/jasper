@@ -1,4 +1,5 @@
 import { Order, OrderReview } from '@/types';
+import type { OrderTermTemplate } from '@/types/OrderTermTemplate';
 import { IHttpService } from './HttpService';
 import { ServiceBase } from './ServiceBase';
 
@@ -26,6 +27,14 @@ export class OrderService extends ServiceBase {
   getOrder(orderId: string, judgeId: number | null): Promise<Order> {
     return this.httpService.get<Order>(
       `api/orders/${orderId}?judgeId=${judgeId ?? ''}`
+    );
+  }
+
+  getOrderTermTemplates(): Promise<OrderTermTemplate[]> {
+    return this.httpService.get<OrderTermTemplate[]>(
+      'api/order-term-templates',
+      {},
+      { suppressErrorNotification: true }
     );
   }
 }

@@ -15,5 +15,9 @@ public class OrderDto : BaseDto
     public string Comments { get; set; }
     public string DocumentData { get; set; }
     public string SupportingDocumentData { get; set; }
+
+    [Newtonsoft.Json.JsonIgnore]
+    [System.Text.Json.Serialization.JsonIgnore]
+    public DeskOrderDetailsDto? DeskOrderDetails { get; set; }
 }
 

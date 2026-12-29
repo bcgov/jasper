@@ -173,6 +173,27 @@ describe('OrderService', () => {
     });
   });
 
+  it('fetches predefined terms from the order term template endpoint', async () => {
+    const templates = [
+      {
+        id: 'template-1',
+        termCode: 'D23',
+        termPart: 'Test part',
+        termTopic: 'Test topic',
+        termTitle: 'File a copy',
+        termText: '<p>File a copy.</p>',
+      },
+    ];
+    (mockHttpService.get as Mock).mockResolvedValueOnce(templates);
+
+    await expect(service.getOrderTermTemplates()).resolves.toEqual(templates);
+    expect(mockHttpService.get).toHaveBeenCalledWith(
+      'api/order-term-templates',
+      {},
+      { suppressErrorNotification: true }
+    );
+  });
+
   describe('review', () => {
     const mockReview: OrderReview = {
       comments: 'Looks good',

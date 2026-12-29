@@ -18,19 +18,55 @@ public class OrderReviewDtoValidator : AbstractValidator<OrderReviewDto>
 
     public OrderReviewDtoValidator()
     {
-        RuleFor(x => x.DocumentData)
-            .Must(documentData => DocumentHelper.IsPdfOrWordDocumentBase64(documentData))
-            .When(x => !string.IsNullOrWhiteSpace(x.DocumentData))
-            .WithMessage("Signed document must be a valid PDF, Word Document (.doc or .docx).");
+        When(x => x.DeskOrderDetails is null, () =>
+        {
+            RuleFor(x => x.DocumentData)
+                .Must(documentData => DocumentHelper.IsPdfOrWordDocumentBase64(documentData))
+                .When(x => !string.IsNullOrWhiteSpace(x.DocumentData))
+                .WithMessage("Signed document must be a valid PDF, Word Document (.doc or .docx).");
 
-        RuleFor(x => x.SupportingDocumentData)
-            .Must(supportingDoc => DocumentHelper.IsWordDocumentBase64(supportingDoc))
-            .When(x => !string.IsNullOrWhiteSpace(x.SupportingDocumentData))
-            .WithMessage("Supporting document must be a valid Word Document (.doc or .docx).");
+            RuleFor(x => x.SupportingDocumentData)
+                .Must(supportingDoc => DocumentHelper.IsWordDocumentBase64(supportingDoc))
+                .When(x => !string.IsNullOrWhiteSpace(x.SupportingDocumentData))
+                .WithMessage("Supporting document must be a valid Word Document (.doc or .docx).");
 
-        RuleFor(x => x.Status)
-            .Must(status => ValidReviewStatuses.Contains(status))
-            .WithMessage("Status must be a valid review OrderStatus value.");
+            RuleFor(x => x.Status)
+                .Must(status => ValidReviewStatuses.Contains(status))
+                .WithMessage("Status must be a valid review OrderStatus value.");
+        }).Otherwise(() =>
+        {
+            RuleFor(x => x.Status)
+                .Equal(OrderStatus.OrderMade)
+                .WithMessage("A structured Family Desk Order must have status OrderMade.");
+
+            RuleFor(x => x.Signed)
+                .Equal(false)
+                .WithMessage("A structured Family Desk Order cannot be signed.");
+
+            RuleFor(x => x.DocumentData)
+                .Must(string.IsNullOrWhiteSpace)
+                .WithMessage("A structured Family Desk Order cannot include signed document data.");
+
+            RuleFor(x => x.SupportingDocumentData)
+                .Must(string.IsNullOrWhiteSpace)
+                .WithMessage("A structured Family Desk Order cannot include a supporting Word document.");
+
+            RuleFor(x => x.DeskOrderDetails.OrderTerms)
+                .Cascade(CascadeMode.Stop)
+                .NotNull()
+                .WithMessage("Order terms must be an array of strings.")
+                .Custom((terms, context) =>
+                {
+                    for (var index = 0; index < terms.Length; index++)
+                    {
+                        if (string.IsNullOrWhiteSpace(terms[index]))
+                        {
+                            var position = index + 1;
+                            context.AddFailure($"DeskOrderDetails.OrderTerms[{position}]", $"Order term {position} cannot be empty.");
+                        }
+                    }
+                });
+        });
     }
 
     protected override bool PreValidate(ValidationContext<OrderReviewDto> context, ValidationResult result)

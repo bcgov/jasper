@@ -9,8 +9,8 @@ using CSOCommon.Models;
 using Hangfire;
 using JCCommon.Clients.FileServices;
 using LazyCache;
-using Mapster;
 using MapsterMapper;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -21,9 +21,11 @@ using Scv.Api.Jobs;
 using Scv.Api.SignalR.Notifications;
 using Scv.Core.Helpers.Extensions;
 using Scv.Core.Infrastructure;
+using Scv.Core.Infrastructure.Authorization;
 using Scv.Db.Models;
 using Scv.Db.Repositories;
 using Scv.Models.Order;
+using CsoApiException = CSOCommon.Clients.JudicialServices.ApiException;
 
 namespace Scv.Api.Services;
 
@@ -51,6 +53,15 @@ internal sealed class DeskOrderExtractionFailure(DeskOrderExtractionError error 
 
         return $"{description} The order was not sent to CSO. {instruction} Replace the supporting document and retry.";
     }
+}
+
+internal sealed class InvalidStructuredOrderReview(params string[] errors) : OperationResult(false, errors)
+{
+}
+
+internal sealed class StructuredOrderReviewForbidden()
+    : OperationResult(false, ["Insufficient permissions to submit a structured Family Desk Order."])
+{
 }
 
 public interface IOrderService : ICrudService<OrderDto>
@@ -83,6 +94,7 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
     private readonly IAntiVirusService _antiVirusService;
     private readonly OrderSubmittedAckNotification _orderSubmittedAck;
     private readonly IPdfPageEditor _pdfPageEditor;
+    private readonly IAuthorizationService _authorizationService;
 
     public override string CacheName => "GetOrdersAsync";
 
@@ -101,7 +113,8 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
         ICsoTextSanitizer csoTextSanitizer,
         IAntiVirusService antiVirusService,
         OrderSubmittedAckNotification orderSubmittedAck,
-        IPdfPageEditor pdfPageEditor
+        IPdfPageEditor pdfPageEditor,
+        IAuthorizationService authorizationService
     ) : base(
             cache,
             mapper,
@@ -120,6 +133,7 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
         _antiVirusService = antiVirusService;
         _orderSubmittedAck = orderSubmittedAck;
         _pdfPageEditor = pdfPageEditor;
+        _authorizationService = authorizationService;
     }
 
     public async Task<OperationResult> ValidateOrderRequestAsync(OrderRequestDto dto)
@@ -247,16 +261,10 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
                 return canReviewOrder;
             }
 
-            var documentScan = await ScanReviewDocumentAsync(orderReview.DocumentData, "signed");
-            if (!documentScan.Succeeded)
+            var preparation = await PrepareOrderReviewAsync(order, orderReview, user);
+            if (!preparation.Succeeded)
             {
-                return documentScan;
-            }
-
-            var supportingScan = await ScanReviewDocumentAsync(orderReview.SupportingDocumentData, "supporting");
-            if (!supportingScan.Succeeded)
-            {
-                return supportingScan;
+                return preparation;
             }
 
             var orderDto = Mapper.Map<OrderDto>(order);
@@ -266,7 +274,16 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
                 return OperationResult.Failure("Order review status cannot be set to Pending.");
             }
 
-            orderReview.Adapt(orderDto);
+            Mapper.Map(orderReview, orderDto);
+
+            if (preparation is OperationResult<(string Comments, DeskOrderDetailsDto Details)> structuredReview)
+            {
+                var preparedReview = structuredReview.Payload;
+                orderDto.DeskOrderDetails = preparedReview.Details;
+                orderDto.Comments = preparedReview.Comments;
+                orderDto.DocumentData = null;
+                orderDto.SupportingDocumentData = null;
+            }
 
             // Ensure SubmitStatus is Pending so it can be processed for submission.
             orderDto.SubmitStatus = SubmitStatus.Pending;
@@ -294,9 +311,97 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
         }
         catch (Exception ex)
         {
-            this.Logger.LogError(ex, "Unexpected error reviewing order {OrderId}.", id.SanitizeForLog());
+            if (orderReview?.DeskOrderDetails != null)
+            {
+                this.Logger.LogError("Unexpected error reviewing structured order {OrderId}: {ExceptionType}.",
+                    id.SanitizeForLog(), ex.GetType().Name);
+            }
+            else
+            {
+                this.Logger.LogError(ex, "Unexpected error reviewing order {OrderId}.", id.SanitizeForLog());
+            }
+
             return OperationResult.Failure("Failed to submit order to CSO.");
         }
+    }
+
+    private async Task<OperationResult> PrepareOrderReviewAsync(Order order, OrderReviewDto orderReview, ClaimsPrincipal user)
+    {
+        if (orderReview.DeskOrderDetails is { } details)
+        {
+            var authorization = await _authorizationService.AuthorizeAsync(
+                user, null, new PermissionRequirement(permissions: Permission.USE_FAMILY_DESK_ORDER_EDITOR));
+            if (!authorization.Succeeded)
+            {
+                return new StructuredOrderReviewForbidden();
+            }
+
+            if (order.OrderRequest?.Referral?.CourtListTypeCd != CourtListTypeDescriptor.PROVINCIAL_COURT_DESK_ORDER_FAMILY_LIST_TYPE)
+            {
+                return new InvalidStructuredOrderReview("Structured details are only supported for Provincial Court Family Desk Orders.");
+            }
+
+            var prepared = PrepareStructuredReview(orderReview.Comments ?? order.Comments, details);
+            if (!prepared.Succeeded)
+            {
+                return new InvalidStructuredOrderReview([.. prepared.Errors]);
+            }
+
+            return prepared;
+        }
+
+        var documentScan = await ScanReviewDocumentAsync(orderReview.DocumentData, "signed");
+        if (!documentScan.Succeeded)
+        {
+            return documentScan;
+        }
+
+        return await ScanReviewDocumentAsync(orderReview.SupportingDocumentData, "supporting");
+    }
+
+    private OperationResult<(string Comments, DeskOrderDetailsDto Details)> PrepareStructuredReview(
+        string comments, DeskOrderReviewDetailsDto details)
+    {
+        var errors = new List<string>();
+        string PrepareText(string text, string field, bool required = false)
+        {
+            string prepared;
+            try
+            {
+                prepared = _csoTextSanitizer.Sanitize(text ?? string.Empty);
+            }
+            catch (ArgumentException)
+            {
+                errors.Add($"{field} contains text that cannot be submitted to CSO.");
+                return string.Empty;
+            }
+
+            if ((required && string.IsNullOrWhiteSpace(prepared))
+                || prepared.Any(c => c != '\n' && c is not (>= ' ' and <= '~')))
+            {
+                errors.Add($"{field} contains text that cannot be submitted to CSO.");
+            }
+
+            return prepared;
+        }
+
+        var sanitizedComments = PrepareText(comments, "Comments for Registry");
+        var sanitizedDetails = new DeskOrderDetailsDto
+        {
+            ReasonsForRejection = PrepareText(details.Reasons, "Reasons"),
+            Directions = PrepareText(details.Directions, "Directions"),
+            IsClerkToSign = details.IsClerkToSign,
+            OrderTerms = [.. details.OrderTerms.Select((term, index) => new OrderTermDto
+            {
+                SequenceNumber = index + 1,
+                DisplaySortNumber = index + 1,
+                Text = PrepareText(term, $"Order term {index + 1}", required: true)
+            })]
+        };
+
+        return errors.Count == 0
+            ? OperationResult<(string, DeskOrderDetailsDto)>.Success((sanitizedComments, sanitizedDetails))
+            : OperationResult<(string, DeskOrderDetailsDto)>.Failure([.. errors]);
     }
 
     private OperationResult CheckOrderReviewEligibility(Order order, ClaimsPrincipal user, string id)
@@ -369,6 +474,7 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
         }
 
         var orderDto = Mapper.Map<OrderDto>(order);
+        var isStructured = orderDto.DeskOrderDetails != null;
         orderDto.SubmitAttempts = order.SubmitAttempts.HasValue
             ? order.SubmitAttempts.Value + 1
             : 1;
@@ -399,6 +505,7 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
             orderDto.DocumentData = null;
             orderDto.SupportingDocumentData = null;
             orderDto.Comments = null;
+            orderDto.DeskOrderDetails = null;
             orderDto.SubmitStatus = SubmitStatus.Submitted;
 
             var cleanupResult = await UpdateAsync(orderDto);
@@ -413,7 +520,17 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
         }
         catch (Exception ex)
         {
-            this.Logger.LogError(ex, "Unexpected error submitting order {OrderId}.", id);
+            if (isStructured)
+            {
+                // The CSO exception can contain its response body, which may echo judicial text.
+                this.Logger.LogError("Unexpected error submitting structured order {OrderId}: {ExceptionType}, CSO status {StatusCode}.",
+                    id.SanitizeForLog(), ex.GetType().Name, (ex as CsoApiException)?.StatusCode);
+            }
+            else
+            {
+                this.Logger.LogError(ex, "Unexpected error submitting order {OrderId}.", id);
+            }
+
             orderDto.SubmitStatus = SubmitStatus.Error;
             var errorResult = await UpdateAsync(orderDto);
             if (!errorResult.Succeeded)
@@ -651,7 +768,9 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
                 return OperationResult.Failure("Small Claims Desk Order cannot be submitted unsigned.");
             }
 
-            if (string.IsNullOrWhiteSpace(orderDto.SupportingDocumentData))
+            if (string.IsNullOrWhiteSpace(orderDto.SupportingDocumentData)
+                && !(orderDto.DeskOrderDetails != null
+                    && orderDto.OrderRequest?.Referral?.CourtListTypeCd == CourtListTypeDescriptor.PROVINCIAL_COURT_DESK_ORDER_FAMILY_LIST_TYPE))
             {
                 return OperationResult.Failure("Family Desk Order is not signed but has no supporting document data.");
             }
@@ -668,15 +787,36 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
             return actionDto;
         }
 
-        // Family Desk order is not signed, extract directions and terms from the supporting document.
         actionDto.Document = [];
+        var structuredDetails = orderDto.DeskOrderDetails;
+        var deskOrderDetails = structuredDetails ?? ExtractDeskOrderDetails(orderDto);
+        string OutboundText(string text) => structuredDetails == null ? _csoTextSanitizer.Sanitize(text) : text;
 
-        DeskOrderDetailsDto deskOrderDetails;
+        actionDto.Comment = JsonConvert.SerializeObject(new
+        {
+            comments = OutboundText(actionDto.Comment),
+            rejection_reasons = OutboundText(deskOrderDetails.ReasonsForRejection),
+            directions = OutboundText(deskOrderDetails.Directions),
+            pursuant_to_pcf_rule_169 = deskOrderDetails.IsClerkToSign
+        });
+        actionDto.OrderTerms = [.. deskOrderDetails.OrderTerms.Select(term => new OrderTerm
+            {
+                SequenceNumber = term.SequenceNumber,
+                Text = OutboundText(term.Text),
+                DisplaySortNumber = term.DisplaySortNumber
+            })];
+
+        return actionDto;
+    }
+
+    private DeskOrderDetailsDto ExtractDeskOrderDetails(OrderDto orderDto)
+    {
+        DeskOrderDetailsDto details;
         try
         {
             var bytes = Convert.FromBase64String(orderDto.SupportingDocumentData);
             using var stream = new MemoryStream(bytes);
-            deskOrderDetails = _deskOrderDetailsExtractor.Extract(stream);
+            details = _deskOrderDetailsExtractor.Extract(stream);
         }
         catch (Exception ex) when (ex is not DeskOrderExtractionException)
         {
@@ -684,22 +824,7 @@ public class OrderService : CrudServiceBase<IRepositoryBase<Order>, Order, Order
         }
 
         this.Logger.LogInformation("Reasons for Rejection, Directions and Order Terms extracted successfully for Order {OrderId}.", orderDto.Id);
-
-        actionDto.Comment = JsonConvert.SerializeObject(new
-        {
-            comments = _csoTextSanitizer.Sanitize(actionDto.Comment),
-            rejection_reasons = _csoTextSanitizer.Sanitize(deskOrderDetails.ReasonsForRejection),
-            directions = _csoTextSanitizer.Sanitize(deskOrderDetails.Directions),
-            pursuant_to_pcf_rule_169 = deskOrderDetails.IsClerkToSign
-        });
-        actionDto.OrderTerms = [.. deskOrderDetails.OrderTerms.Select(term => new OrderTerm
-            {
-                SequenceNumber = term.SequenceNumber,
-                Text = _csoTextSanitizer.Sanitize(term.Text),
-                DisplaySortNumber = term.DisplaySortNumber
-            })];
-
-        return actionDto;
+        return details;
     }
 
     private string RemoveSmallClaimsAdditionalPage(string base64Pdf)

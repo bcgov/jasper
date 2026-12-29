@@ -23,6 +23,7 @@ namespace Scv.Api.Services
         #region Variables
 
         private readonly IAppCache _cache;
+        private readonly int _cacheDurationSeconds;
         private readonly LocationServicesClient _locationClient;
         private readonly PCSSLocationServices.LocationServicesClient _pcssLocationServiceClient;
         private readonly PCSSLookupServices.LookupServicesClient _pcssLookupServiceClient;
@@ -49,7 +50,7 @@ namespace Scv.Api.Services
             _pcssLocationServiceClient = pcssLocationServiceClient;
             _pcssLookupServiceClient = pcssLookupServiceClient;
             _cache = cache;
-            _cache.DefaultCachePolicy.DefaultCacheDurationSeconds = int.Parse(configuration.GetNonEmptyValue("Caching:LocationExpiryMinutes")) * 60;
+            _cacheDurationSeconds = int.Parse(configuration.GetNonEmptyValue("Caching:LocationExpiryMinutes")) * 60;
             SetupLocationServicesClient();
             _mapper = mapper;
         }
@@ -185,7 +186,8 @@ namespace Scv.Api.Services
 
         private async Task<T> GetDataFromCache<T>(string key, Func<Task<T>> fetchFunction)
         {
-            return await _cache.GetOrAddAsync(key, async () => await fetchFunction.Invoke());
+            return await _cache.GetOrAddAsync(key, async () => await fetchFunction.Invoke(),
+                DateTimeOffset.UtcNow.AddSeconds(_cacheDurationSeconds));
         }
 
         private static string FindLongDescriptionFromCode(ICollection<Location> lookupCodes, string code) => lookupCodes.FirstOrDefault(lookupCode => lookupCode.Code == code)?.Name;

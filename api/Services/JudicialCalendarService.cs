@@ -7,7 +7,6 @@ using Newtonsoft.Json.Serialization;
 using PCSSCommon.Clients.JudicialCalendarServices;
 using PCSSCommon.Models;
 using Scv.Core.ContractResolver;
-using Scv.Core.Helpers.Extensions;
 using PCSSConstants = PCSSCommon.Common.Constants;
 
 namespace Scv.Api.Services
@@ -33,7 +32,6 @@ namespace Scv.Api.Services
             IAppCache cache)
         {
             _judicialCalendarsClient = judicialCalendarClient;
-            cache.DefaultCachePolicy.DefaultCacheDurationSeconds = int.Parse(configuration.GetNonEmptyValue("Caching:LocationExpiryMinutes")) * 60;
             SetupLocationServicesClient();
         }
 

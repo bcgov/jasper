@@ -19,6 +19,7 @@ namespace Scv.Api.Services
         #region Variables
 
         private readonly IAppCache _cache;
+        private readonly int _cacheDurationSeconds;
         private readonly LookupCodeServicesClient _lookupClient;
         private readonly IDocumentCategoryService _dcService;
 
@@ -39,7 +40,7 @@ namespace Scv.Api.Services
             _lookupClient = lookupClient;
             _dcService = dcService;
             _cache = cache;
-            _cache.DefaultCachePolicy.DefaultCacheDurationSeconds = int.Parse(configuration.GetNonEmptyValue("Caching:LookupExpiryMinutes")) * 60;
+            _cacheDurationSeconds = int.Parse(configuration.GetNonEmptyValue("Caching:LookupExpiryMinutes")) * 60;
             SetupLookupServicesClient();
         }
 
@@ -319,7 +320,8 @@ namespace Scv.Api.Services
 
         private async Task<T> GetDataFromCache<T>(string key, Func<Task<T>> fetchFunction)
         {
-            return await _cache.GetOrAddAsync(key, async () => await fetchFunction.Invoke());
+            return await _cache.GetOrAddAsync(key, async () => await fetchFunction.Invoke(),
+                DateTimeOffset.UtcNow.AddSeconds(_cacheDurationSeconds));
         }
 
         private string FindShortDescriptionFromCode(CodeLookup lookupCodes, string code) => lookupCodes.FirstOrDefault(lookupCode => lookupCode.Code == code)?.ShortDesc;

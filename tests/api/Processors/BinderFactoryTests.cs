@@ -10,7 +10,6 @@ using LazyCache.Providers;
 using Mapster;
 using MapsterMapper;
 using Microsoft.Extensions.Caching.Memory;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Moq;
 using Scv.Api.Documents;
@@ -61,7 +60,7 @@ public class BinderFactoryTests(FilesServiceFixture filesServiceFixture)
             loggerMock.Object,
             validatorMock.Object,
             cachingService,
-            new Mock<IConfiguration>().Object,
+            filesServiceFixture.MockConfiguration.Object,
             new Mock<IDocumentConverter>().Object,
             mapper,
             mockDarsService.Object,

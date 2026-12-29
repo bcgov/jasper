@@ -31,6 +31,7 @@ namespace Scv.Api.Services.Files
         #region Variables
 
         private readonly IAppCache _cache;
+        private readonly int _cacheDurationSeconds;
         private readonly FileServicesClient _filesClient;
         private readonly IMapper _mapper;
         private readonly LookupService _lookupService;
@@ -41,6 +42,9 @@ namespace Scv.Api.Services.Files
         private readonly ClaimsPrincipal _currentUser;
         private readonly IDocumentConverter _documentConverter;
         private readonly PCSSFileDetailServices.FileDetailClient _pcssFileDetailClient;
+
+        private DateTimeOffset CacheExpiresAt => DateTimeOffset.UtcNow.AddSeconds(_cacheDurationSeconds);
+
         #endregion
 
         #region Constructor
@@ -65,6 +69,7 @@ namespace Scv.Api.Services.Files
             _requestAgencyIdentifierId = user?.AgencyCode() ?? configuration.GetNonEmptyValue("Request:AgencyIdentifierId");
             _requestPartId = user?.ParticipantId() ?? configuration.GetNonEmptyValue("Request:PartId");
             _cache = cache;
+            _cacheDurationSeconds = int.Parse(configuration.GetNonEmptyValue("Caching:FileExpiryMinutes")) * 60;
             _currentUser = user;
             _documentConverter = documentConverter;
             _pcssFileDetailClient = pcssFileDetailClient;
@@ -121,7 +126,7 @@ namespace Scv.Api.Services.Files
                 async Task<CriminalFileDetailResponse> FileDetails() =>
                     await _filesClient.FilesCriminalGetAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode,
                         fileIdAndAppearance.MdocJustinNo);
-                fileDetailTasks.Add(_cache.GetOrAddAsync($"CriminalFileDetail-{fileIdAndAppearance.MdocJustinNo}-{_requestAgencyIdentifierId}", FileDetails));
+                fileDetailTasks.Add(_cache.GetOrAddAsync($"CriminalFileDetail-{fileIdAndAppearance.MdocJustinNo}-{_requestAgencyIdentifierId}", FileDetails, CacheExpiresAt));
             }
 
             var fileDetailResponses = await fileDetailTasks.WhenAll();
@@ -213,10 +218,10 @@ namespace Scv.Api.Services.Files
             async Task<CriminalFileAppearanceCountResponse> AppearanceCounts() => await _filesClient.FilesCriminalAppearanceCountsAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, appearanceId);
             async Task<CriminalFileAppearanceApprMethodResponse> AppearanceMethods() => await _filesClient.FilesCriminalAppearanceAppearancemethodsAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, appearanceId);
 
-            var appearancesTask = _cache.GetOrAddAsync($"CriminalAppearancesFull-{fileId}-{_requestAgencyIdentifierId}", Appearances);
-            var fileDetailTask = _cache.GetOrAddAsync($"CriminalFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails);
-            var appearanceCountTask = _cache.GetOrAddAsync($"CriminalAppearanceCounts-{fileId}-{appearanceId}-{_requestAgencyIdentifierId}", AppearanceCounts);
-            var appearanceMethodsTask = _cache.GetOrAddAsync($"CriminalAppearanceMethods-{fileId}-{appearanceId}-{_requestAgencyIdentifierId}", AppearanceMethods);
+            var appearancesTask = _cache.GetOrAddAsync($"CriminalAppearancesFull-{fileId}-{_requestAgencyIdentifierId}", Appearances, CacheExpiresAt);
+            var fileDetailTask = _cache.GetOrAddAsync($"CriminalFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails, CacheExpiresAt);
+            var appearanceCountTask = _cache.GetOrAddAsync($"CriminalAppearanceCounts-{fileId}-{appearanceId}-{_requestAgencyIdentifierId}", AppearanceCounts, CacheExpiresAt);
+            var appearanceMethodsTask = _cache.GetOrAddAsync($"CriminalAppearanceMethods-{fileId}-{appearanceId}-{_requestAgencyIdentifierId}", AppearanceMethods, CacheExpiresAt);
 
             // Wait for critical data needed for validation
             await Task.WhenAll(appearancesTask, fileDetailTask);
@@ -238,7 +243,7 @@ namespace Scv.Api.Services.Files
                 if (agencyId == null) return null;
 
                 async Task<CourtList> CourtList() => await _filesClient.FilesCourtlistAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, agencyId, targetAppearance.CourtRoomCd, targetAppearance.AppearanceDt, "CR", detail.FileNumberTxt);
-                return await _cache.GetOrAddAsync($"CriminalCourtList-{agencyId}-{targetAppearance.CourtRoomCd}-{targetAppearance.AppearanceDt}-{fileDetail.FileNumberTxt}-{_requestAgencyIdentifierId}", CourtList);
+                return await _cache.GetOrAddAsync($"CriminalCourtList-{agencyId}-{targetAppearance.CourtRoomCd}-{targetAppearance.AppearanceDt}-{fileDetail.FileNumberTxt}-{_requestAgencyIdentifierId}", CourtList, CacheExpiresAt);
             }, TaskContinuationOptions.OnlyOnRanToCompletion).Unwrap();
 
             // Wait for all tasks including the chained court list task
@@ -295,7 +300,7 @@ namespace Scv.Api.Services.Files
         {
             async Task<CriminalFileContent> FileContent() => await _filesClient.FilesCriminalFilecontentAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, null, null, null, null, fileId);
 
-            var fileContent = await _cache.GetOrAddAsync($"CriminalFileContent-{fileId}-{_requestAgencyIdentifierId}", FileContent);
+            var fileContent = await _cache.GetOrAddAsync($"CriminalFileContent-{fileId}-{_requestAgencyIdentifierId}", FileContent, CacheExpiresAt);
             var accusedFile = fileContent?.AccusedFile?.FirstOrDefault(af => af.MdocJustinNo == fileId && af.PartId == partId);
 
             if (accusedFile == null)
@@ -539,19 +544,19 @@ namespace Scv.Api.Services.Files
         private Task<CriminalFileDetailResponse> GetFileDetailsAsync(string fileId)
         {
             async Task<CriminalFileDetailResponse> FileDetails() => await _filesClient.FilesCriminalGetAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, fileId);
-            return _cache.GetOrAddAsync($"CriminalFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails);
+            return _cache.GetOrAddAsync($"CriminalFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails, CacheExpiresAt);
         }
 
         private Task<CriminalFileContent> GetFileContentAsync(string fileId)
         {
             async Task<CriminalFileContent> FileContent() => await _filesClient.FilesCriminalFilecontentAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, null, null, null, null, fileId);
-            return _cache.GetOrAddAsync($"CriminalFileContent-{fileId}-{_requestAgencyIdentifierId}", FileContent);
+            return _cache.GetOrAddAsync($"CriminalFileContent-{fileId}-{_requestAgencyIdentifierId}", FileContent, CacheExpiresAt);
         }
 
         private Task<CriminalFileAppearances> GetFileAppearancesAsync(string fileId)
         {
             async Task<CriminalFileAppearances> FileAppearances() => await PopulateDetailsAppearancesAsync(fileId, FutureYN.Y, HistoryYN.Y);
-            return _cache.GetOrAddAsync($"CriminalAppearancesFull-{fileId}-{_requestAgencyIdentifierId}", FileAppearances);
+            return _cache.GetOrAddAsync($"CriminalAppearancesFull-{fileId}-{_requestAgencyIdentifierId}", FileAppearances, CacheExpiresAt);
         }
 
         private async Task<(CriminalFileDetailResponse fileDetail, CriminalFileContent fileContent, CriminalFileAppearances appearances)> GetFileDetailContentAndAppearancesAsync(string fileId)
@@ -594,7 +599,7 @@ namespace Scv.Api.Services.Files
                 return default;
 
             async Task<CourtList> CourtList() => await _filesClient.FilesCourtlistAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, agencyId, latestAppearance.CourtRoomCd, latestAppearance.AppearanceDt, "CR", fileDetail.FileNumberTxt);
-            var courtList = await _cache.GetOrAddAsync($"CriminalCourtList-{agencyId}-{latestAppearance.CourtRoomCd}-{latestAppearance.AppearanceDt}-{fileDetail.FileNumberTxt}-{_requestAgencyIdentifierId}", CourtList);
+            var courtList = await _cache.GetOrAddAsync($"CriminalCourtList-{agencyId}-{latestAppearance.CourtRoomCd}-{latestAppearance.AppearanceDt}-{fileDetail.FileNumberTxt}-{_requestAgencyIdentifierId}", CourtList, CacheExpiresAt);
             return courtList?.CriminalCourtList;
         }
 
@@ -605,7 +610,7 @@ namespace Scv.Api.Services.Files
                 return null;
             }
             async Task<PCSSCommon.Models.CriminalFileDetail> PcssCriminalFileDetailAsync() => await _pcssFileDetailClient.GetCriminalFileDetailAsync(justinNoInt);
-            return await _cache.GetOrAddAsync($"{nameof(PcssCriminalFileDetailAsync)}-{justinNoInt}", PcssCriminalFileDetailAsync);
+            return await _cache.GetOrAddAsync($"{nameof(PcssCriminalFileDetailAsync)}-{justinNoInt}", PcssCriminalFileDetailAsync, CacheExpiresAt);
         }
 
         #endregion Criminal Details

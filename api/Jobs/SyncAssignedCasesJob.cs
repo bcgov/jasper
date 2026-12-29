@@ -571,8 +571,8 @@ public class SyncAssignedCasesJob(
             async Task<ICollection<AppearanceReason>> JustinAppearanceReasons() => await _lookupServicesClient.GetAppearanceReasonsJustinAsync();
             async Task<ICollection<AppearanceReason>> CeisAppearanceReasons() => await _lookupServicesClient.GetAppearanceReasonsCeisAsync();
 
-            var criminalTask = this.Cache.GetOrAddAsync("CriminalAppearanceReasons", CriminalAppearanceReasons);
-            var civilTask = this.Cache.GetOrAddAsync("CivilAppearanceReasons", CivilAppearanceReasons);
+            var criminalTask = this.Cache.GetOrAddAsync("SyncAssignedCasesJob-CriminalAppearanceReasons", CriminalAppearanceReasons);
+            var civilTask = this.Cache.GetOrAddAsync("SyncAssignedCasesJob-CivilAppearanceReasons", CivilAppearanceReasons);
             var familyTask = this.Cache.GetOrAddAsync("FamilyAppearanceReasons", FamilyAppearanceReasons);
             var justinTask = this.Cache.GetOrAddAsync("JustinAppearanceReasons", JustinAppearanceReasons);
             var ceisTask = this.Cache.GetOrAddAsync("CeisAppearanceReasons", CeisAppearanceReasons);

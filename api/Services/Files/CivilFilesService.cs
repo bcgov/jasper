@@ -30,6 +30,7 @@ namespace Scv.Api.Services.Files
 
         private readonly ILogger<CivilFilesService> _logger;
         private readonly IAppCache _cache;
+        private readonly int _cacheDurationSeconds;
         private readonly FileServicesClient _filesClient;
         private readonly IMapper _mapper;
         private readonly LookupService _lookupService;
@@ -40,6 +41,8 @@ namespace Scv.Api.Services.Files
         private readonly List<string> _filterOutDocumentTypes;
         private readonly ClaimsPrincipal _currentUser;
         private readonly PCSSFileDetailServices.FileDetailClient _pcssFileDetailClient;
+
+        private DateTimeOffset CacheExpiresAt => DateTimeOffset.UtcNow.AddSeconds(_cacheDurationSeconds);
 
         #endregion Variables
 
@@ -62,6 +65,7 @@ namespace Scv.Api.Services.Files
             _pcssFileDetailClient = pcssFileDetailClient;
             _mapper = mapper;
             _cache = cache;
+            _cacheDurationSeconds = int.Parse(configuration.GetNonEmptyValue("Caching:FileExpiryMinutes")) * 60;
             _applicationCode = configuration.GetNonEmptyValue("Request:ApplicationCd");
             _requestAgencyIdentifierId = user?.AgencyCode() ?? configuration.GetNonEmptyValue("Request:AgencyIdentifierId");
             _requestPartId = user?.ParticipantId() ?? configuration.GetNonEmptyValue("Request:PartId");
@@ -177,7 +181,7 @@ namespace Scv.Api.Services.Files
             {
                 async Task<CivilFileDetailResponse> FileDetails() =>
                     await _filesClient.FilesCivilGetAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, fileId.PhysicalFileId);
-                fileDetailTasks.Add(_cache.GetOrAddAsync($"CivilFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails));
+                fileDetailTasks.Add(_cache.GetOrAddAsync($"CivilFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails, CacheExpiresAt));
             }
 
             var fileDetailResponses = await fileDetailTasks.WhenAll();
@@ -196,9 +200,9 @@ namespace Scv.Api.Services.Files
             async Task<CivilFileContent> FileContent() => await _filesClient.FilesCivilFilecontentAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, null, null, null, null, fileId);
             async Task<CivilAppearanceResponse> Appearances() => await PopulateDetailAppearancesAsync(FutureYN.Y, HistoryYN.Y, fileId);
 
-            var fileDetailTask = _cache.GetOrAddAsync($"CivilFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails);
-            var fileContentTask = _cache.GetOrAddAsync($"CivilFileContent-{fileId}-{_requestAgencyIdentifierId}", FileContent);
-            var appearancesTask = _cache.GetOrAddAsync($"CivilAppearancesFull-{fileId}-{_requestAgencyIdentifierId}", Appearances);
+            var fileDetailTask = _cache.GetOrAddAsync($"CivilFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails, CacheExpiresAt);
+            var fileContentTask = _cache.GetOrAddAsync($"CivilFileContent-{fileId}-{_requestAgencyIdentifierId}", FileContent, CacheExpiresAt);
+            var appearancesTask = _cache.GetOrAddAsync($"CivilAppearancesFull-{fileId}-{_requestAgencyIdentifierId}", Appearances, CacheExpiresAt);
 
             await Task.WhenAll(appearancesTask, fileContentTask, fileDetailTask);
 
@@ -268,7 +272,7 @@ namespace Scv.Api.Services.Files
         {
             async Task<CivilFileDetailResponse> FileDetails() => await _filesClient.FilesCivilGetAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, fileId);
 
-            var fileDetail = await _cache.GetOrAddAsync($"CivilFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails);
+            var fileDetail = await _cache.GetOrAddAsync($"CivilFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails, CacheExpiresAt);
             var fileDetailDocuments = fileDetail.Document.Where(doc => doc.Appearance != null && doc.Appearance.Any(app => app.AppearanceId == appearanceId)).ToList();
             var documentsTask = PopulateDetailedAppearanceDocuments(fileDetailDocuments, false);
             var agencyIdTask = _locationService.GetLocationAgencyIdentifier(fileDetail.HomeLocationAgenId);
@@ -293,9 +297,9 @@ namespace Scv.Api.Services.Files
             async Task<CivilFileAppearancePartyResponse> AppearanceParty() => await _filesClient.FilesCivilAppearancePartiesAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, appearanceId);
             async Task<CivilAppearanceResponse> Appearances() => await PopulateDetailAppearancesAsync(FutureYN.Y, HistoryYN.Y, fileId);
 
-            var fileDetailTask = _cache.GetOrAddAsync($"CivilFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails);
-            var appearancePartyTask = _cache.GetOrAddAsync($"CivilAppearanceParty-{fileId}-{appearanceId}-{_requestAgencyIdentifierId}", AppearanceParty);
-            var appearancesTask = _cache.GetOrAddAsync($"CivilAppearancesFull-{fileId}-{_requestAgencyIdentifierId}", Appearances);
+            var fileDetailTask = _cache.GetOrAddAsync($"CivilFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails, CacheExpiresAt);
+            var appearancePartyTask = _cache.GetOrAddAsync($"CivilAppearanceParty-{fileId}-{appearanceId}-{_requestAgencyIdentifierId}", AppearanceParty, CacheExpiresAt);
+            var appearancesTask = _cache.GetOrAddAsync($"CivilAppearancesFull-{fileId}-{_requestAgencyIdentifierId}", Appearances, CacheExpiresAt);
 
             await Task.WhenAll(fileDetailTask, appearancesTask, appearancePartyTask);
             var detail = fileDetailTask.Result;
@@ -311,7 +315,7 @@ namespace Scv.Api.Services.Files
             if (agencyId != null)
             {
                 async Task<CourtList> CourtList() => await _filesClient.FilesCourtlistAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, agencyId, targetAppearance.CourtRoomCd, targetAppearance.AppearanceDt, "CV", detail.FileNumberTxt);
-                var courtListTask = _cache.GetOrAddAsync($"CivilCourtList-{agencyId}-{targetAppearance.CourtRoomCd}-{targetAppearance.AppearanceDt}-{detail.FileNumberTxt}-{_requestAgencyIdentifierId}", CourtList);
+                var courtListTask = _cache.GetOrAddAsync($"CivilCourtList-{agencyId}-{targetAppearance.CourtRoomCd}-{targetAppearance.AppearanceDt}-{detail.FileNumberTxt}-{_requestAgencyIdentifierId}", CourtList, CacheExpiresAt);
                 var courtList = await courtListTask;
                 civilCourtList = courtList.CivilCourtList.FirstOrDefault(cl => cl.AppearanceId == appearanceId);
             }
@@ -331,7 +335,7 @@ namespace Scv.Api.Services.Files
         {
             async Task<CivilFileAppearanceApprMethodResponse> AppearanceMethods() => await _filesClient.FilesCivilAppearanceAppearancemethodsAsync(_requestAgencyIdentifierId, _requestPartId, _applicationCode, appearanceId);
 
-            var appearanceMethods = await _cache.GetOrAddAsync($"CivilAppearanceMethods-{fileId}-{appearanceId}-{_requestAgencyIdentifierId}", AppearanceMethods);
+            var appearanceMethods = await _cache.GetOrAddAsync($"CivilAppearanceMethods-{fileId}-{appearanceId}-{_requestAgencyIdentifierId}", AppearanceMethods, CacheExpiresAt);
 
             var detailedAppearance = new CivilAppearanceDetailMethods
             {
@@ -369,8 +373,8 @@ namespace Scv.Api.Services.Files
 
             // Cache case file data by (fileId, requestAgencyIdentifierId). Other fields (_applicationCode, _requestPartId)
             // are effectively constant (env-based) and documentIds are only used to filter after retrieval, so they are not included in the cache key.
-            var fileDetailTask = _cache.GetOrAddAsync($"GetDocumentsByIds-CivilFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails);
-            var fileContentTask = _cache.GetOrAddAsync($"GetDocumentsByIds-CivilFileContent-{fileId}-{_requestAgencyIdentifierId}", FileContent);
+            var fileDetailTask = _cache.GetOrAddAsync($"GetDocumentsByIds-CivilFileDetail-{fileId}-{_requestAgencyIdentifierId}", FileDetails, CacheExpiresAt);
+            var fileContentTask = _cache.GetOrAddAsync($"GetDocumentsByIds-CivilFileContent-{fileId}-{_requestAgencyIdentifierId}", FileContent, CacheExpiresAt);
 
             await Task.WhenAll(fileDetailTask, fileContentTask);
 
@@ -646,7 +650,7 @@ namespace Scv.Api.Services.Files
                 return null;
             }
             async Task<PCSSCommon.Models.CivilFileDetail> PcssCivilFileDetailAsync() => await _pcssFileDetailClient.GetCivilFileDetailAsync(physicalFileId);
-            return await _cache.GetOrAddAsync($"{nameof(PcssCivilFileDetailAsync)}-{physicalFileId}", PcssCivilFileDetailAsync);
+            return await _cache.GetOrAddAsync($"{nameof(PcssCivilFileDetailAsync)}-{physicalFileId}", PcssCivilFileDetailAsync, CacheExpiresAt);
         }
 
         #endregion Civil Details

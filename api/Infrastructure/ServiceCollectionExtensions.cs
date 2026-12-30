@@ -139,6 +139,7 @@ namespace Scv.Api.Infrastructure
             var dbName = configuration.GetValue<string>("MONGODB_NAME");
             var mongoTlsPem = configuration.GetValue<string>("MONGODB_TLS_PEM");
             var useMongoTlsPem = configuration.GetValue<bool>("MONGODB_USE_TLS_PEM");
+            var maxIdleTimeSeconds = configuration.GetValue<int?>("MONGODB_MAX_IDLE_TIME_SECONDS");
 
             if (string.IsNullOrWhiteSpace(connectionString) || string.IsNullOrWhiteSpace(dbName))
             {
@@ -149,6 +150,12 @@ namespace Scv.Api.Infrastructure
             {
                 var logger = m.GetRequiredService<ILogger<MongoClient>>();
                 var settings = MongoClientSettings.FromConnectionString(connectionString);
+
+                if (maxIdleTimeSeconds is int idleTimeSeconds)
+                {
+                    settings.MaxConnectionIdleTime = TimeSpan.FromSeconds(idleTimeSeconds);
+                    logger.LogInformation("MongoDB maximum connection idle time set to {MaxConnectionIdleTimeSeconds} seconds.", idleTimeSeconds);
+                }
 
                 if (useMongoTlsPem && !string.IsNullOrWhiteSpace(mongoTlsPem))
                 {

@@ -52,6 +52,16 @@ To get full usage information on the script, run:
 ./manage -h
 ```
 
+## MongoDB index management
+
+- Declare indexes in `db/Contexts/JasperDbContext.cs`. API startup creates missing EF indexes on new and existing databases before seeding. It preserves unmanaged indexes and MongoDB's `_id` indexes.
+- Before deploying a unique index, check existing documents against the intended constraint in every environment. Verify the startup account has permission to list and create indexes.
+- Update, rename, or remove an index through an explicit, reviewed database operation. Removing its EF declaration leaves the database index in place. Dropping an index still declared in EF causes successful initialization to recreate it.
+- Assess changes to uniqueness, key fields, order, collation, sparse options, partial filters, and TTL before deployment. Obtain data-retention approval for TTL indexes because they can delete documents.
+- Startup verifies collection, name, ordered BSON keys and directions, and uniqueness for regular indexes. It flags unexpected sparse, partial, and TTL settings. Assess collation and advanced index options separately, along with vector indexes and indexes on owned entities mapped to their own collections.
+- Investigate reconciliation errors. Seeding and startup may continue with constraints unenforced. Assess database load and startup time for large builds. Index work shares the five-minute deadline with migrations and seeding. During concurrent starts the catalog can show builds still in progress. Recheck after the builds finish. Failed reconciliation can leave some indexes created.
+- Reverify indexes after restoring a database. Review index creation and verification behavior when upgrading the MongoDB EF provider.
+
 ## Building the Images
 
 The first thing you'll need to do is build the Docker images.

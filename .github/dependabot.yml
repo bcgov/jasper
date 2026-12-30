@@ -34,6 +34,17 @@ updates:
     directory: "/docker/api"
     schedule:
       interval: "weekly"
+    ignore:
+      - dependency-name: "dotnet/sdk"
+        versions: ["~> 11.0"]
+
+  - package-ecosystem: "docker"
+    directory: "/docker/transitory-documents-api"
+    schedule:
+      interval: "weekly"
+    ignore:
+      - dependency-name: "dotnet/sdk"
+        versions: ["~> 11.0"]
 
   - package-ecosystem: "docker"
     directory: "/docker/nginx-runtime"
@@ -55,6 +66,20 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # Remain on .NET 10 LTS while allowing future .NET 12 upgrades.
+    ignore:
+      - dependency-name: "Microsoft.AspNetCore.*"
+        versions: ["11.*"]
+      - dependency-name: "Microsoft.EntityFrameworkCore*"
+        versions: ["11.*"]
+      - dependency-name: "Microsoft.Extensions.*"
+        versions: ["11.*"]
+      - dependency-name: "MongoDB.EntityFrameworkCore"
+        versions: ["11.*"]
+      - dependency-name: "Npgsql.EntityFrameworkCore.PostgreSQL"
+        versions: ["11.*"]
+      - dependency-name: "EFCore.NamingConventions"
+        versions: ["11.*"]
 
   # Maintain dependencies for NPM
   - package-ecosystem: "npm"

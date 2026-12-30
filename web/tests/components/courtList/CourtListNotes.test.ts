@@ -41,6 +41,7 @@ const createWrapper = (service: ArtifactService) =>
       renderStubDefaultSlot: true,
       stubs: {
         CourtListNotes: false,
+        NoteDrawer: false,
         NoteBrowser: false,
         NoteForm: false,
         NoteList: false,
@@ -135,6 +136,57 @@ describe('court list notes drawer', () => {
     expect(wrapper.find('.notes-launcher').exists()).toBe(false);
   });
 
+  it.each([
+    ['I', 'Civil'],
+    ['R', 'Criminal'],
+    ['X', 'X'],
+  ])(
+    'shows the appearance context for division %s',
+    async (division, label) => {
+      const service = new ArtifactService({} as IHttpService);
+      vi.spyOn(service, 'searchArtifacts').mockResolvedValue([]);
+      const selected = {
+        ...appearance,
+        courtDivisionCd: division,
+        justinNo: 'criminal-1',
+        styleOfCause: 'Example case',
+        courtFileNumber: 'case-1',
+        appearanceSequenceNumber: '2',
+        appearanceDt: '2026-12-01',
+        courtRoomCd: '101',
+        appearanceReasonCd: 'Hearing',
+        appearanceStatusCd: 'Scheduled',
+      };
+      const wrapper = createWrapper(service);
+      await showCourtList(wrapper, [selected]);
+      wrapper
+        .findComponent({ name: 'CourtListTable' })
+        .vm.$emit('open-notes', selected);
+      await flushPromises();
+
+      const card = wrapper.find('.context-card');
+      expect(card.text()).toContain('Example case');
+      for (const value of [
+        'File #',
+        'case-1',
+        'Appearance #',
+        '2',
+        'Date',
+        '2026-12-01',
+        'Time',
+        '10:00 AM',
+        'Room',
+        '101',
+        'Reason',
+        'Hearing',
+        'Scheduled',
+      ]) {
+        expect(card.text()).toContain(value);
+      }
+      expect(card.text()).toContain(label);
+    }
+  );
+
   it('orders notes by appearance number, then creation time rather than update time', async () => {
     const service = new ArtifactService({} as IHttpService);
     const firstAppearance = { ...appearance, appearanceSequenceNumber: '2' };
@@ -172,7 +224,9 @@ describe('court list notes drawer', () => {
     await flushPromises();
     const browser = wrapper.findComponent({ name: 'NoteBrowser' });
     expect(
-      browser.props('groups')[0].notes.map((note: NoteArtifact) => note.id)
+      browser
+        .props('groups')[0]
+        .notes.map((entry: { note: NoteArtifact }) => entry.note.id)
     ).toEqual(['note-1', 'note-2', 'note-3']);
     expect(wrapper.findComponent({ name: 'NoteList' }).props('notes')).toEqual([
       older,
@@ -258,6 +312,50 @@ describe('court list notes drawer', () => {
     expect(wrapper.find('.add-note-card').attributes('style')).toContain(
       'display: none'
     );
+  });
+
+  it('clears the row highlight when a note is collapsed and restores it on reopening', async () => {
+    const service = new ArtifactService({} as IHttpService);
+    const anotherAppearance = { ...appearance, appearanceId: 'appearance-2' };
+    vi.spyOn(service, 'searchArtifacts').mockResolvedValue([
+      existingNote,
+      {
+        ...existingNote,
+        id: 'note-2',
+        labels: { ...existingNote.labels, appearanceId: 'appearance-2' },
+      },
+    ]);
+    const wrapper = createWrapper(service);
+    await showCourtList(wrapper, [appearance, anotherAppearance]);
+    await wrapper.find('button.notes-launcher').trigger('click');
+    const browser = wrapper.findComponent({ name: 'NoteBrowser' });
+    const table = wrapper.findComponent({ name: 'CourtListTable' });
+    const firstKey = JSON.stringify(['I', 'C', 'file-1', 'appearance-1']);
+    const secondKey = JSON.stringify(['I', 'C', 'file-1', 'appearance-2']);
+
+    browser.vm.$emit('select', firstKey, `${firstKey}-note-1`);
+    browser.vm.$emit('hover', firstKey);
+    await flushPromises();
+    expect(table.props('highlightAppearanceId')).toBe(firstKey);
+
+    browser.vm.$emit('select', firstKey, `${firstKey}-note-1`);
+    await flushPromises();
+    expect(table.props('highlightAppearanceId')).toBeNull();
+
+    browser.vm.$emit('hover', secondKey);
+    await flushPromises();
+    expect(table.props('highlightAppearanceId')).toBe(secondKey);
+    browser.vm.$emit('hover', null);
+    await flushPromises();
+    expect(table.props('highlightAppearanceId')).toBeNull();
+
+    browser.vm.$emit('select', firstKey, `${firstKey}-note-1`);
+    await flushPromises();
+    expect(table.props('highlightAppearanceId')).toBe(firstKey);
+
+    table.vm.$emit('open-notes', anotherAppearance);
+    await flushPromises();
+    expect(table.props('highlightAppearanceId')).toBe(secondKey);
   });
 
   it('opens for an appearance without notes and saves a tagged note', async () => {

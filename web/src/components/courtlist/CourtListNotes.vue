@@ -9,197 +9,100 @@
     :load-notes="loadNotes"
   />
 
-  <v-btn
-    v-if="(hasAnyNotes || notesLoading) && !showNotesDrawer"
-    class="notes-launcher"
+  <NoteDrawer
+    v-model:open="showNotesDrawer"
+    v-model:collapsed="noteDetailsCollapsed"
+    :groups="groupedNotes"
     :loading="notesLoading"
-    :aria-busy="notesLoading"
-    :aria-label="notesLoading ? 'Loading notes' : 'Open notes'"
-    color="primary"
-    size="large"
-    icon
-    rounded="circle"
-    elevation="8"
-    @click="
-      () => {
-        selectNoteAppearance(null);
-        showNotesDrawer = true;
-      }
-    "
-    @mouseenter="launcherHovered = true"
-    @mouseleave="launcherHovered = false"
+    :saving="notesSaving"
+    :busy="notesBusy"
+    :selected-context-key="selectedAppearanceKey"
+    :selected-entry-key="selectedBrowserNoteKey"
+    :selection-version="noteSelectionVersion"
+    :update-note="updateNote"
+    :delete-note="deleteNote"
+    @open-browser="openNotesBrowser"
+    @launcher-hover="launcherHovered = $event"
+    @hover="hoveredAppearanceId = $event"
+    @select="focusNoteEntry"
+    @edit="notesError = ''"
   >
-    <v-badge :content="totalNotesCount" color="error" floating rounded="lg">
-      <v-icon :icon="mdiNoteTextOutline" rounded="lg" />
-    </v-badge>
-  </v-btn>
-
-  <v-navigation-drawer
-    v-model="showNotesDrawer"
-    location="left"
-    permanent
-    width="400"
-    class="notes-drawer"
-  >
-    <template #prepend>
-      <div class="drawer-prepend">
-        <v-btn
-          :icon="mdiClose"
-          variant="text"
-          color="primary"
-          :disabled="notesSaving"
-          @click.stop="showNotesDrawer = false"
-        />
-        <div class="drawer-prepend-copy">
-          <div class="text-subtitle-2 font-weight-bold">
-            Notes({{ totalNotesCount }})
-          </div>
+    <template #alerts="{ collapsed }">
+      <v-alert v-if="notesError" v-show="!collapsed" type="error" class="ma-3">
+        {{ notesError }}
+      </v-alert>
+      <v-alert
+        v-if="selectedNoteAppearance && !selectedNoteLabels"
+        v-show="!collapsed"
+        type="warning"
+        class="ma-3"
+      >
+        Notes are unavailable because this appearance is missing required file
+        information.
+      </v-alert>
+      <v-alert
+        v-if="selectedNoteAppearance?.scheduleNoteTxt"
+        v-show="!collapsed"
+        type="info"
+        class="ma-3"
+      >
+        Court schedule note: {{ selectedNoteAppearance.scheduleNoteTxt }}
+      </v-alert>
+    </template>
+    <template #context="{ collapsed }">
+      <v-card
+        v-show="!collapsed"
+        flat
+        class="mx-3 mb-2 pa-3 context-card"
+        rounded="xl"
+        v-if="selectedNoteContext"
+      >
+        <div class="text-body-1 font-weight-bold mb-2">
+          {{ selectedNoteContext.primaryName }}
         </div>
-      </div>
-    </template>
-
-    <template #default>
-      <div class="drawer-body">
-        <v-alert
-          v-if="notesError"
-          v-show="!noteDetailsCollapsed"
-          type="error"
-          class="ma-3"
-        >
-          {{ notesError }}
-        </v-alert>
-        <v-alert
-          v-if="
-            selectedNoteAppearance && !getNoteLabels(selectedNoteAppearance)
-          "
-          v-show="!noteDetailsCollapsed"
-          type="warning"
-          class="ma-3"
-        >
-          Notes are unavailable because this appearance is missing required file
-          information.
-        </v-alert>
-        <v-alert
-          v-if="selectedNoteAppearance?.scheduleNoteTxt"
-          v-show="!noteDetailsCollapsed"
-          type="info"
-          class="ma-3"
-        >
-          Court schedule note: {{ selectedNoteAppearance.scheduleNoteTxt }}
-        </v-alert>
-        <NoteBrowser
-          :groups="groupedNotes"
-          :selected-key="noteDetailsCollapsed ? null : selectedAppearanceKey"
-          :selected-entry-key="
-            noteDetailsCollapsed ? null : selectedBrowserNoteKey
-          "
-          :disabled="notesSaving"
-          @select="focusNoteEntry"
-          @hover="hoveredAppearanceId = $event"
-        />
-
-        <v-card
-          v-show="!noteDetailsCollapsed"
-          flat
-          class="mx-3 mb-2 pa-3 context-card"
-          rounded="xl"
-          v-if="selectedNoteContext"
-        >
-          <template v-if="selectedNoteContext">
-            <div class="text-body-1 font-weight-bold mb-2">
-              {{ selectedNoteContext.primaryName }}
+        <v-row dense>
+          <v-col
+            v-for="field in selectedNoteContext.fields"
+            :key="field.label"
+            cols="6"
+          >
+            <div class="text-caption text-medium-emphasis">
+              {{ field.label }}
             </div>
-            <v-row dense>
-              <v-col cols="6">
-                <div class="text-caption text-medium-emphasis">File #</div>
-                <div class="text-body-2">
-                  {{ selectedNoteContext.fileNumber }}
-                </div>
-              </v-col>
-              <v-col cols="6">
-                <div class="text-caption text-medium-emphasis">
-                  Appearance #
-                </div>
-                <div class="text-body-2">
-                  {{ selectedNoteContext.appearanceNumber }}
-                </div>
-              </v-col>
-              <v-col cols="6">
-                <div class="text-caption text-medium-emphasis">Date</div>
-                <div class="text-body-2">{{ selectedNoteContext.date }}</div>
-              </v-col>
-              <v-col cols="6">
-                <div class="text-caption text-medium-emphasis">Time</div>
-                <div class="text-body-2">{{ selectedNoteContext.time }}</div>
-              </v-col>
-              <v-col cols="6">
-                <div class="text-caption text-medium-emphasis">Room</div>
-                <div class="text-body-2">{{ selectedNoteContext.room }}</div>
-              </v-col>
-              <v-col cols="6">
-                <div class="text-caption text-medium-emphasis">Reason</div>
-                <div class="text-body-2">{{ selectedNoteContext.reason }}</div>
-              </v-col>
-              <v-col cols="12">
-                <div class="d-flex flex-wrap ga-2 mt-2">
-                  <v-chip size="small" color="primary" variant="tonal">
-                    {{ selectedNoteContext.division }}
-                  </v-chip>
-                  <v-chip size="small" color="secondary" variant="tonal">
-                    {{ selectedNoteContext.status }}
-                  </v-chip>
-                </div>
-              </v-col>
-            </v-row>
-          </template>
-        </v-card>
-
-        <NoteList
-          v-if="selectedNoteAppearance && displayedNotes.length"
-          v-show="!noteDetailsCollapsed"
-          :key="noteSelectionVersion"
-          :notes="displayedNotes"
-          :busy="notesBusy"
-          :saving="notesSaving"
-          :update-note="updateNote"
-          :delete-note="deleteNote"
-          @edit="notesError = ''"
-        />
-
-        <v-divider
-          v-if="selectedNoteAppearance"
-          v-show="!noteDetailsCollapsed"
-          class="mx-3"
-        />
-
-        <v-card
-          v-if="selectedNoteAppearance"
-          v-show="!noteDetailsCollapsed"
-          class="mx-3 mb-3 pa-2 add-note-card"
-          rounded="xl"
-          elevation="0"
-        >
-          <NoteForm
-            v-model:content="newNote"
-            v-model:tags="newNoteTags"
-            :disabled="!canSaveNote"
-            @save="saveNote"
-          />
-        </v-card>
-      </div>
+            <div class="text-body-2">{{ field.value }}</div>
+          </v-col>
+          <v-col cols="12">
+            <div class="d-flex flex-wrap ga-2 mt-2">
+              <v-chip size="small" color="primary" variant="tonal">
+                {{ selectedNoteContext.division }}
+              </v-chip>
+              <v-chip size="small" color="secondary" variant="tonal">
+                {{ selectedNoteContext.status }}
+              </v-chip>
+            </div>
+          </v-col>
+        </v-row>
+      </v-card>
     </template>
-  </v-navigation-drawer>
+    <template #editor>
+      <NoteForm
+        v-model:content="newNote"
+        v-model:tags="newNoteTags"
+        :disabled="!canSaveNote"
+        @save="saveNote"
+      />
+    </template>
+  </NoteDrawer>
 </template>
 
 <script setup lang="ts">
-  import NoteBrowser from '@/components/shared/NoteBrowser.vue';
+  import NoteDrawer from '@/components/shared/NoteDrawer.vue';
   import NoteForm from '@/components/shared/NoteForm.vue';
-  import NoteList from '@/components/shared/NoteList.vue';
   import { useNoteDraft } from '@/composables/useNoteDraft';
   import { ArtifactService } from '@/services';
   import { CourtListAppearance } from '@/types/courtlist';
   import { NoteArtifact } from '@/types/UserArtifact';
-  import { mdiClose, mdiNoteTextOutline } from '@mdi/js';
+  import { compareNoteCreation } from '@/utils/noteUtils';
   import { computed, inject, ref, watch } from 'vue';
   import { getAppearanceKey, getNoteLabels } from './courtListNoteContext';
   import { useCourtListNotes } from './useCourtListNotes';
@@ -254,21 +157,32 @@
       T: 'Tickets',
     };
 
-    const primaryName =
-      appearance.accusedNm || appearance.styleOfCause || 'Selected appearance';
-
-    const fileNumber =
-      appearance.courtFileNumber || appearance.aslCourtFileNumber;
-
     return {
-      primaryName,
-      fileNumber: fileNumber || '-',
-      appearanceNumber: appearance.appearanceSequenceNumber || '-',
-      date: appearance.appearanceDt || '-',
-      time: appearance.appearanceTm || '-',
-      room: appearance.courtRoomCd || '-',
-      reason:
-        appearance.appearanceReasonDsc || appearance.appearanceReasonCd || '-',
+      primaryName:
+        appearance.accusedNm ||
+        appearance.styleOfCause ||
+        'Selected appearance',
+      fields: [
+        {
+          label: 'File #',
+          value:
+            appearance.courtFileNumber || appearance.aslCourtFileNumber || '-',
+        },
+        {
+          label: 'Appearance #',
+          value: appearance.appearanceSequenceNumber || '-',
+        },
+        { label: 'Date', value: appearance.appearanceDt || '-' },
+        { label: 'Time', value: appearance.appearanceTm || '-' },
+        { label: 'Room', value: appearance.courtRoomCd || '-' },
+        {
+          label: 'Reason',
+          value:
+            appearance.appearanceReasonDsc ||
+            appearance.appearanceReasonCd ||
+            '-',
+        },
+      ],
       division:
         divisionMap[appearance.courtDivisionCd] || appearance.courtDivisionCd,
       status:
@@ -276,44 +190,21 @@
     };
   });
 
-  const currentNotes = computed(() => {
-    const appearance = selectedNoteAppearance.value;
-    if (!appearance) {
-      return [];
-    }
-
-    return [
-      ...(notesByAppearanceId.value[getAppearanceKey(appearance)] ?? []),
-    ].sort(compareNoteCreation);
-  });
-
-  function compareNoteCreation(first: NoteArtifact, second: NoteArtifact) {
-    const firstDate = Date.parse(first.createdDate ?? '');
-    const secondDate = Date.parse(second.createdDate ?? '');
-    const difference =
-      (Number.isFinite(firstDate) ? firstDate : Infinity) -
-      (Number.isFinite(secondDate) ? secondDate : Infinity);
-    return difference || (first.id ?? '').localeCompare(second.id ?? '');
-  }
-
-  const displayedNotes = computed(() => {
-    if (!selectedBrowserNoteKey.value || !selectedNoteAppearance.value) {
-      return currentNotes.value;
-    }
-    const appearanceKey = getAppearanceKey(selectedNoteAppearance.value);
-    return currentNotes.value.filter(
-      (note) => `${appearanceKey}-${note.id}` === selectedBrowserNoteKey.value
-    );
-  });
-
+  const selectedAppearanceKey = computed(() =>
+    selectedNoteAppearance.value
+      ? getAppearanceKey(selectedNoteAppearance.value)
+      : null
+  );
+  const selectedNoteLabels = computed(() =>
+    selectedNoteAppearance.value
+      ? getNoteLabels(selectedNoteAppearance.value)
+      : null
+  );
   const notesBusy = computed(
-    () => notesLoading.value || notesSaving.value || !!notesLoadError.value
+    () => notesLoading.value || notesSaving.value || notesLoadError.value !== ''
   );
   const canSaveNote = computed(
-    () =>
-      !notesBusy.value &&
-      !!selectedNoteAppearance.value &&
-      !!getNoteLabels(selectedNoteAppearance.value)
+    () => !notesBusy.value && selectedNoteLabels.value !== null
   );
   const selectNoteAppearance = (appearance: CourtListAppearance | null) => {
     const previous = selectedNoteAppearance.value;
@@ -334,13 +225,10 @@
     notesError.value = '';
   };
 
-  const selectedAppearanceKey = computed(() =>
-    selectedNoteAppearance.value
-      ? getAppearanceKey(selectedNoteAppearance.value)
-      : null
-  );
   const activeHighlightAppearanceId = computed(
-    () => hoveredAppearanceId.value || selectedAppearanceKey.value
+    () =>
+      hoveredAppearanceId.value ||
+      (noteDetailsCollapsed.value ? null : selectedAppearanceKey.value)
   );
 
   const appearancesById = computed(() => {
@@ -351,8 +239,8 @@
     return map;
   });
 
-  const allNotes = computed(() => {
-    return Object.entries(notesByAppearanceId.value).flatMap(
+  const groupedNotes = computed(() => {
+    const entries = Object.entries(notesByAppearanceId.value).flatMap(
       ([appearanceId, notes]) => {
         const appearance = appearancesById.value[appearanceId];
         const context =
@@ -363,7 +251,8 @@
           'Appearance';
 
         return notes.map((note) => ({
-          ...note,
+          note,
+          content: note.content,
           key: `${appearanceId}-${note.id}`,
           contextKey: appearanceId,
           context,
@@ -375,18 +264,13 @@
         }));
       }
     );
-  });
-
-  const groupedNotes = computed(() => {
-    const groups = new Map<string, typeof allNotes.value>();
-    for (const note of allNotes.value) {
-      const fileNum = note.fileNumber;
-      if (!groups.has(fileNum)) {
-        groups.set(fileNum, []);
-      }
-      groups.get(fileNum)!.push(note);
+    const groups = new Map<string, typeof entries>();
+    for (const note of entries) {
+      const notes = groups.get(note.fileNumber) ?? [];
+      notes.push(note);
+      groups.set(note.fileNumber, notes);
     }
-    return Array.from(groups.entries()).map(([fileNumber, notes]) => ({
+    return Array.from(groups, ([fileNumber, notes]) => ({
       key: fileNumber,
       label: fileNumber,
       notes: notes.sort(
@@ -394,19 +278,13 @@
           first.appearanceSequence.localeCompare(
             second.appearanceSequence,
             undefined,
-            {
-              numeric: true,
-            }
+            { numeric: true }
           ) ||
           first.contextKey.localeCompare(second.contextKey) ||
-          compareNoteCreation(first, second)
+          compareNoteCreation(first.note, second.note)
       ),
     }));
   });
-
-  const totalNotesCount = computed(() => allNotes.value.length);
-
-  const hasAnyNotes = computed(() => totalNotesCount.value > 0);
 
   watch(showNotesDrawer, (isOpen) => {
     if (!isOpen) {
@@ -418,6 +296,11 @@
 
   const loadNotes = () => loadArtifacts(props.appearances);
 
+  const openNotesBrowser = () => {
+    selectNoteAppearance(null);
+    showNotesDrawer.value = true;
+  };
+
   const openNotesDrawer = (appearance: CourtListAppearance) => {
     if (notesSaving.value) return;
     selectNoteAppearance(appearance);
@@ -427,10 +310,6 @@
 
   const focusNoteEntry = (appearanceId: string, noteKey: string) => {
     if (notesSaving.value) return;
-    if (selectedBrowserNoteKey.value === noteKey) {
-      noteDetailsCollapsed.value = !noteDetailsCollapsed.value;
-      return;
-    }
     const appearance = appearancesById.value[appearanceId];
     if (!appearance) {
       return;
@@ -487,43 +366,7 @@
 </script>
 
 <style scoped>
-  .notes-drawer {
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    border-right: 1px solid rgba(var(--v-border-color), 0.08);
-  }
-
-  .notes-drawer :deep(.v-navigation-drawer__content) {
-    min-height: 0;
-    overflow-y: auto;
-    scrollbar-gutter: stable;
-  }
-
-  .notes-launcher {
-    position: fixed;
-    left: 20px;
-    bottom: 20px;
-    z-index: 1005;
-  }
-
-  .drawer-prepend {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.75rem 0.75rem 0.25rem;
-  }
-
-  .drawer-prepend-copy {
-    min-width: 0;
-  }
-
-  .drawer-body {
-    display: flow-root;
-  }
-
-  .context-card,
-  .add-note-card {
+  .context-card {
     flex-shrink: 0;
     border: 1px solid rgba(var(--v-border-color), 0.08);
     background: rgba(var(--v-theme-surface), 0.95);

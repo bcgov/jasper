@@ -50,8 +50,7 @@
                 >
                   <span data-testid="display-code">{{
                     activityDisplayCode
-                  }}</span
-                  ><span class="ml-1" v-if="roomCode" data-testid="room"
+                  }}</span><span class="ml-1" v-if="roomCode" data-testid="room"
                     >({{ roomCode }})</span
                   >
                 </div>
